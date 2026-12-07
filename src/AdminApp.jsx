@@ -16,6 +16,9 @@ import {
 import { isActiveWhatsApp, rupiah } from "./booking";
 import { packages, PHOTO_ADDON } from "./data";
 import { readFeedback } from "./feedback";
+import { addGalleryPhotos, fileToPhoto, readGalleryUploads, removeGalleryPhoto } from "./galleryStore";
+import { readPaymentProof } from "./paymentProofs";
+import { deleteTestimonial, readTestimonials, saveTestimonial } from "./testimonials";
 import {
   addMinutes,
   bookingIsInFullBlock,
@@ -23,6 +26,7 @@ import {
   fullIntervals,
   normalizePhotographers,
   packageMinutes,
+  photographerLabel,
   sessionLabel,
   takenPhotographers,
 } from "./schedule";
@@ -384,6 +388,8 @@ export default function AdminApp() {
             onDelete={(id) => run(() => deleteAdminPhotographer(id), "Fotografer dihapus.")}
           />
           <FeedbackBoard items={schedule.feedback} />
+          <TestimonialBoard />
+          <GalleryBoard />
             </>
           ) : (
             <>
@@ -534,6 +540,106 @@ function FeedbackBoard({ items }) {
   );
 }
 
+function TestimonialBoard() {
+  const [items, setItems] = useState(() => readTestimonials());
+  const [draft, setDraft] = useState({ name: "", message: "", rating: 5, status: "published" });
+
+  function refresh(next) {
+    setItems(next || readTestimonials());
+  }
+
+  return (
+    <section className="admin-block">
+      <h2>Testimoni</h2>
+      <p className="hint">Klien bisa mengirim testimoni. Yang tampil di website hanya yang berstatus tayang.</p>
+      <form
+        className="admin-photo-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          refresh(saveTestimonial(draft));
+          setDraft({ name: "", message: "", rating: 5, status: "published" });
+        }}
+      >
+        <label>
+          Nama
+          <input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} required />
+        </label>
+        <label>
+          Testimoni
+          <textarea value={draft.message} onChange={(event) => setDraft({ ...draft, message: event.target.value })} rows={3} required />
+        </label>
+        <div className="admin-row-actions">
+          <button className="btn btn-forest" type="submit">Tambah dan tayangkan</button>
+        </div>
+      </form>
+      <div className="rating-list">
+        {items.length === 0 ? <p>Belum ada testimoni.</p> : null}
+        {items.map((item) => (
+          <article key={item.id}>
+            <span>{item.name} · {item.status === "published" ? "Tayang" : "Menunggu"}</span>
+            <p>{item.message}</p>
+            <div className="admin-row-actions">
+              <button type="button" onClick={() => refresh(saveTestimonial({ ...item, status: item.status === "published" ? "pending" : "published" }))}>
+                {item.status === "published" ? "Sembunyikan" : "Tayangkan"}
+              </button>
+              <button type="button" onClick={() => refresh(deleteTestimonial(item.id))}>Hapus</button>
+            </div>
+          </article>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function GalleryBoard() {
+  const [gallery, setGallery] = useState(() => readGalleryUploads());
+  const [group, setGroup] = useState("wisuda");
+  const [error, setError] = useState("");
+
+  return (
+    <section className="admin-block">
+      <h2>Upload hasil foto</h2>
+      <p className="hint">Foto yang diunggah langsung muncul di galeri beranda, di atas katalog harga.</p>
+      <label>
+        Album
+        <select value={group} onChange={(event) => setGroup(event.target.value)}>
+          <option value="wisuda">Wisuda</option>
+          <option value="prewisuda">Pre-wisuda</option>
+        </select>
+      </label>
+      <label className="pay-upload">
+        Pilih foto
+        <input
+          type="file"
+          accept="image/*"
+          multiple
+          onChange={async (event) => {
+            setError("");
+            const files = [...(event.target.files || [])];
+            try {
+              const photos = [];
+              for (const file of files) photos.push(await fileToPhoto(file));
+              setGallery(addGalleryPhotos(group, photos));
+            } catch (reason) {
+              setError(reason.message);
+            }
+            event.target.value = "";
+          }}
+        />
+      </label>
+      {error ? <p className="field-error">{error}</p> : null}
+      <div className="admin-upload-grid">
+        {gallery[group].map((photo) => (
+          <figure key={photo.id}>
+            <img src={photo.src} alt={photo.alt || ""} />
+            <button type="button" onClick={() => setGallery(removeGalleryPhoto(group, photo.id))}>Hapus</button>
+          </figure>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function FieldCell({ label, children, wide = false }) {
   return (
     <div className={wide ? "admin-field is-wide" : "admin-field"}>
@@ -541,6 +647,23 @@ function FieldCell({ label, children, wide = false }) {
       <strong>{children}</strong>
     </div>
   );
+}
+
+function duplicateFlagsFor(items) {
+  const groups = new Map();
+  items.forEach((booking) => {
+    const key = `${String(booking.whatsapp || "").replace(/\D/g, "")}|${booking.date}|${booking.startTime}|${booking.packageId}`;
+    const list = groups.get(key) || [];
+    list.push(booking);
+    groups.set(key, list);
+  });
+  const flags = new Map();
+  groups.forEach((list) => {
+    if (list.length < 2) return;
+    const sorted = [...list].sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")) || Number(b.sortOrder || 0) - Number(a.sortOrder || 0));
+    sorted.forEach((item, index) => flags.set(item.id, index === 0 ? "latest" : "older"));
+  });
+  return flags;
 }
 
 function DayBoard({
@@ -557,11 +680,8 @@ function DayBoard({
 }) {
   const dayBookings = bookings
     .filter((booking) => booking.date === date)
-    .sort((a, b) => {
-      const order = Number(a.sortOrder || 0) - Number(b.sortOrder || 0);
-      if (order !== 0) return order;
-      return a.startTime.localeCompare(b.startTime);
-    });
+    .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")) || Number(b.sortOrder || 0) - Number(a.sortOrder || 0));
+  const duplicateFlags = duplicateFlagsFor(dayBookings);
   const dayMocks = mocks.filter((mock) => mock.date === date);
   const spans = fullIntervals(bookings, date, photographers);
 
@@ -593,7 +713,13 @@ function DayBoard({
               location={booking.location}
               notes={booking.notes}
               startTime={booking.startTime}
+              endTime={booking.endTime}
               dateLabel={formatDate(booking.date)}
+              photographerName={photographerLabel(booking.photographer, photographers)}
+              photographerPhone={photographers.find((item) => item.id === booking.photographer)?.phone || ""}
+              mapLink={booking.muaMap || ""}
+              proof={readPaymentProof(booking.id)}
+              duplicateFlag={duplicateFlags.get(booking.id) || ""}
               mua={booking.packageId === "sempurna" || booking.includeMua ? booking : null}
               actions={(
                 <>
@@ -679,13 +805,21 @@ function CustomerCard({
   location,
   notes,
   startTime = "",
+  endTime = "",
   dateLabel,
+  photographerName = "",
+  photographerPhone = "",
+  mapLink = "",
+  proof = null,
+  duplicateFlag = "",
   mua = null,
   actions,
 }) {
   const tone = mock ? "is-mock" : full ? "is-full" : "";
   return (
     <article className={`admin-booking-card ${tone}`}>
+      {duplicateFlag === "latest" ? <p className="admin-dup is-latest">Data terbaru — duplikat lain bisa dihapus manual</p> : null}
+      {duplicateFlag === "older" ? <p className="admin-dup">Duplikat lebih lama</p> : null}
       <div className="admin-sheet">
         <FieldCell label={idLabel}>{idValue}</FieldCell>
         <FieldCell label="Nama">{name}</FieldCell>
@@ -704,6 +838,33 @@ function CustomerCard({
           </>
         )}
         <FieldCell label="Tanggal">{dateLabel}</FieldCell>
+        <div className="admin-mua-detail">
+          <strong>Info fotografer</strong>
+          <p>Fotografer: {photographerName || "Belum ditugaskan"}</p>
+          <p>WhatsApp: {photographerPhone || "—"}</p>
+          <p>Tanggal: {dateLabel}</p>
+          <p>Jam: {startTime ? `${startTime}${endTime ? `–${endTime}` : ""}` : "—"}</p>
+          <p>Lokasi: {location || "—"}</p>
+          <p>
+            Google Maps:{" "}
+            {mapLink || location ? (
+              <a
+                href={mapLink || `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(location)}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Buka peta
+              </a>
+            ) : "—"}
+          </p>
+        </div>
+        {proof?.src ? (
+          <div className="admin-mua-detail">
+            <strong>Bukti pembayaran</strong>
+            <a href={proof.src} target="_blank" rel="noreferrer">{proof.name || "Lihat bukti"}</a>
+            <img src={proof.src} alt="Bukti pembayaran" />
+          </div>
+        ) : null}
         {mua ? (
           <div className="admin-mua-detail">
             <strong>Detail MUA</strong>

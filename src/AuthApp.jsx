@@ -76,7 +76,6 @@ function normalizeWhatsApp(value) {
 }
 
 const validWhatsApp = (value) => /^628\d{8,12}$/.test(normalizeWhatsApp(value));
-const validEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 
 export function LoginApp() {
   const [identity, setIdentity] = useState("");
@@ -84,7 +83,7 @@ export function LoginApp() {
   const [remember, setRemember] = useState(false);
   const [attempted, setAttempted] = useState(false);
 
-  const identityOk = validEmail(identity) || validWhatsApp(identity);
+  const identityOk = validWhatsApp(identity);
   const passwordOk = password.length >= 8;
 
   function submit(event) {
@@ -100,7 +99,7 @@ export function LoginApp() {
     <AuthShell
       title="Masuk Klien"
       titleClass="is-login"
-      lead="Masukkan nomor WhatsApp atau email dan kata sandi Anda untuk mengakses galeri foto."
+      lead="Masukkan nomor WhatsApp dan kata sandi Anda untuk mengakses galeri foto."
       footer={
         <>
           Belum punya akun? <a href="/daftar">Daftar di sini <Asset name="arrow-gold" width="9.33333" height="9.33333" /></a>
@@ -110,7 +109,7 @@ export function LoginApp() {
       <form className="auth-form" onSubmit={submit} noValidate>
         <div className="auth-field">
           <label htmlFor="auth-identity">
-            Nomor WhatsApp atau Email <span className="is-alert" aria-hidden="true">*</span>
+            Nomor WhatsApp <span className="is-alert" aria-hidden="true">*</span>
           </label>
           <div className={attempted && !identityOk ? "auth-input is-invalid" : "auth-input"}>
             <Asset name="user" width="16.6667" height="16.6667" />
@@ -118,11 +117,12 @@ export function LoginApp() {
               id="auth-identity"
               value={identity}
               onChange={(event) => setIdentity(event.target.value)}
-              placeholder="Contoh: 081234567890 atau anda@email.com"
+              placeholder="Contoh: 081234567890"
+              inputMode="tel"
               autoComplete="username"
             />
           </div>
-          {attempted && !identityOk ? <p className="auth-error">Masukkan nomor WhatsApp aktif atau email yang valid.</p> : null}
+          {attempted && !identityOk ? <p className="auth-error">Masukkan nomor WhatsApp aktif.</p> : null}
         </div>
         <PasswordField
           id="auth-password"

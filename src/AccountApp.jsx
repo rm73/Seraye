@@ -144,7 +144,6 @@ function Dashboard({ session, booking, bookings, pickCount, dpAsked, onPay, onCh
   const warning = warningFor(booking, dpAsked);
   const current = milestoneIndex(booking, pickCount);
   const deadline = deadlineCopy(booking);
-  const isEmail = session.identity.includes("@");
   const discuss = buildWhatsAppUrl(
     `Halo, saya ${session.name} ingin berdiskusi dengan fotografer ${booking.photographer} untuk booking ${booking.id} paket ${booking.packageName}.`,
   );
@@ -175,7 +174,7 @@ function Dashboard({ session, booking, bookings, pickCount, dpAsked, onPay, onCh
             <strong>Paket {booking.packageName} ({editLimit(booking)} Foto)</strong>
           </div>
           <div>
-            <p>{isEmail ? "Email" : "WhatsApp"}</p>
+            <p>WhatsApp</p>
             <strong>{session.identity}</strong>
           </div>
           <div>
@@ -459,7 +458,7 @@ function AccountSettings({ session, onSession }) {
           <input value={name} onChange={(event) => { setName(event.target.value); setSaved(false); }} />
         </label>
         <label>
-          WhatsApp atau email
+          Nomor WhatsApp
           <input value={session.identity} readOnly />
         </label>
         {saved ? <p className="account-alert is-ready" role="status">Perubahan nama tersimpan.</p> : null}

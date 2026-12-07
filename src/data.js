@@ -17,14 +17,9 @@ export const packages = [
     includesMua: true,
     image: "/assets/opt/cards/SempurnaCard.webp",
     points: [
-      "1 Graduate",
-      "60 Minutes",
-      "25 Edited Photo",
+      "Base Paket Sekejap",
       "Reguler Makeup by Anadevi (75 Menit)",
       "Free Transport MUA (Bandung Kota)",
-      "Unlimited People (Friends & Family)",
-      "Unlimited Spot & Shoot",
-      "Personalized Moodboard & Styling",
     ],
   },
   {
