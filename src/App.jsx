@@ -54,15 +54,10 @@ function PackageCard({ item, active, onSelect, onBook, quiet = false, priceLabel
         <h3>{item.name}</h3>
         {priceLabel ? (
           <p className="price">{priceLabel}</p>
-        ) : item.specialOffer ? (
-          <>
-            <p className="price-lead">Hanya dengan</p>
-            <p className="price">{rupiah(item.price)}</p>
-          </>
         ) : (
           <p className="price">
             {rupiah(item.price)}
-            <s>{rupiah(item.compareAt)}</s>
+            {item.specialOffer ? null : <s>{rupiah(item.compareAt)}</s>}
           </p>
         )}
         <ul>
@@ -1094,6 +1089,13 @@ export default function App() {
           </div>
         </section>
       </main>
+
+      <footer className="site-footer">
+        <div className="footer-inner">
+          <strong>Sèraye Moments</strong>
+          <span>Abadikan Momen Berhargamu</span>
+        </div>
+      </footer>
 
       {newsOpen ? (
         <div className="popup news-overlay" role="dialog" aria-modal="true" aria-label={newsOpen.title} onClick={() => setNewsOpen(null)}>

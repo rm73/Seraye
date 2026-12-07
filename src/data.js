@@ -201,7 +201,7 @@ export const faqGroups = [
 export const newsPosts = [
   {
     id: "tips-pose-natural",
-    title: "Tips Pose Natural & Persiapan Wisuda: Bebas Canggung di Depan Kamera",
+    title: "Tips Pose Natural dan Persiapan Wisuda: Bebas Canggung di Depan Kamera",
     image: "/assets/opt/prewisuda/DSC02997.webp",
     caption: "Dokumentasi Sesi Outdoor Kampus",
     paragraphs: [
@@ -211,7 +211,7 @@ export const newsPosts = [
   },
   {
     id: "pose-duduk-estetik",
-    title: "Pose Duduk Estetik di Koridor & Perpustakaan Kampus",
+    title: "Pose Duduk Estetik di Koridor dan Perpustakaan Kampus",
     image: "/assets/opt/wisuda/DSC01480.webp",
     caption: "Sesi Wisuda di Koridor Kampus",
     paragraphs: [
@@ -222,7 +222,7 @@ export const newsPosts = [
   },
   {
     id: "harmoni-warna-kebaya",
-    title: "Harmoni Warna Kebaya, Toga & Outfit Keluarga",
+    title: "Harmoni Warna Kebaya, Toga dan Outfit Keluarga",
     image: "/assets/opt/wisuda/10-DSC00836.webp",
     caption: "Foto Bersama Keluarga dan Sahabat",
     paragraphs: [
