@@ -245,13 +245,13 @@ export function savePhotoMeta(id, meta) {
   return photoMeta;
 }
 
-export function readImageFile(file) {
+export function readImageFile(file, maxMb = 3) {
   if (!file) return Promise.resolve(null);
   if (!/^image\/(jpeg|png|webp)$/.test(file.type)) {
     return Promise.reject(new Error("Gunakan foto JPG, PNG, atau WebP."));
   }
-  if (file.size > 3 * 1024 * 1024) {
-    return Promise.reject(new Error("Foto maksimal 3MB."));
+  if (file.size > maxMb * 1024 * 1024) {
+    return Promise.reject(new Error(`Foto maksimal ${maxMb}MB.`));
   }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { loginStaff, setPhotoToken } from "./api";
+import { loginClient, loginStaff, setPhotoToken } from "./api";
 import { findAccount } from "./admin/store";
 import { displayName, formatPhone, isPhone, writeSession } from "./session";
 
@@ -11,7 +11,7 @@ const logoSrc = "/assets/logo%20seraye%20moments%20-%20Gold%20(1).png";
 const PENDING_NOTE =
   "Data sudah sesuai, tetapi layanan akun klien belum aktif. Untuk saat ini kamu tetap bisa booking langsung tanpa akun.";
 const RESET_NOTE =
-  "Kata sandi baru sudah diisi. Hubungi admin untuk konfirmasi penggantian kata sandi.";
+  "Kata sandi fotografer diganti oleh admin di kelola akun. Form ini tidak menyimpan sandi baru.";
 
 function Asset({ name, width, height }) {
   return <img src={`/assets/auth/${name}.svg`} alt="" width={width} height={height} />;
@@ -70,8 +70,35 @@ function AuthShell({ title, lead, titleClass, children, footer }) {
   );
 }
 
+const FAIL_KEY = "seraye-login-fails";
+
+function loginLocked() {
+  try {
+    const data = JSON.parse(sessionStorage.getItem(FAIL_KEY) || "{}");
+    return Number(data.until) > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+function noteLoginFail() {
+  const data = JSON.parse(sessionStorage.getItem(FAIL_KEY) || "{\"n\":0,\"until\":0}");
+  data.n = Number(data.n) || 0;
+  data.n += 1;
+  if (data.n >= 5) {
+    data.until = Date.now() + 10 * 60 * 1000;
+    data.n = 0;
+  }
+  sessionStorage.setItem(FAIL_KEY, JSON.stringify(data));
+}
+
+function clearLoginFail() {
+  sessionStorage.removeItem(FAIL_KEY);
+}
+
 export function LoginApp() {
   const [phone, setPhone] = useState("");
+  const [code, setCode] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(false);
   const [attempted, setAttempted] = useState(false);
@@ -79,17 +106,29 @@ export function LoginApp() {
   const [busy, setBusy] = useState(false);
 
   const phoneOk = isPhone(phone);
+  const codeOk = code.trim().length >= 6;
+  const photographerLogin = password.length > 0;
   const passwordOk = password.length >= 8;
 
   async function submit(event) {
     event.preventDefault();
     setAttempted(true);
     setError("");
-    if (!phoneOk || !passwordOk) return;
+    if (loginLocked()) {
+      setError("Terlalu banyak percobaan. Coba lagi beberapa menit lagi.");
+      return;
+    }
+    if (!phoneOk || (photographerLogin ? !passwordOk : !codeOk)) return;
     setBusy(true);
     try {
-      const result = await loginStaff({ phone, password });
-      if (result.role === "photographer") {
+      if (photographerLogin) {
+        const result = await loginStaff({ phone, password });
+        if (result.role !== "photographer") {
+          setError("Masuk klien memakai nomor WhatsApp dan kode booking, bukan kata sandi.");
+          setBusy(false);
+          return;
+        }
+        clearLoginFail();
         setPhotoToken(result.token);
         writeSession({
           identity: formatPhone(phone),
@@ -101,26 +140,27 @@ export function LoginApp() {
         window.location.assign("/fotografer");
         return;
       }
-      writeSession({ identity: formatPhone(phone), name: result.name || displayName(), remember, role: "client" });
+      const result = await loginClient({ phone, code });
+      clearLoginFail();
+      writeSession({
+        identity: formatPhone(phone),
+        name: result.name || displayName(),
+        remember,
+        role: "client",
+        bookingId: result.bookingId,
+        gate: code.trim().toUpperCase(),
+        clientToken: result.token || "",
+      });
       window.location.assign("/akun");
     } catch (reason) {
       const local = findAccount(phone);
-      if (reason.status === 404 && local?.role === "photographer") {
+      if (photographerLogin && reason.status === 404 && local?.role === "photographer") {
         setError("Akun fotografer belum aktif di server. Buka portal admin sekali, lalu masuk lagi.");
         setBusy(false);
         return;
       }
-      if (reason.status === 404 && local?.role === "client" && local.password === password) {
-        writeSession({ identity: formatPhone(phone), name: local.name, remember, role: "client" });
-        window.location.assign("/akun");
-        return;
-      }
-      if (reason.status === 404 && !local) {
-        writeSession({ identity: formatPhone(phone), name: displayName(), remember, role: "client" });
-        window.location.assign("/akun");
-        return;
-      }
-      setError(reason.message);
+      noteLoginFail();
+      setError(reason.message || "Nomor WhatsApp atau kode booking tidak cocok.");
       setBusy(false);
     }
   }
@@ -129,7 +169,7 @@ export function LoginApp() {
     <AuthShell
       title="Masuk Klien"
       titleClass="is-login"
-      lead="Masukkan nomor WhatsApp dan kata sandi. Klien membuka galeri. Fotografer membuka jadwal, dan akunnya hanya dibuat oleh admin."
+      lead="Klien masuk dengan nomor WhatsApp dan kode booking. Fotografer memakai kata sandi yang diatur admin."
       footer={
         <>
           Belum punya akun? <a href="/daftar">Daftar di sini <Asset name="arrow-gold" width="9.33333" height="9.33333" /></a>
@@ -154,18 +194,33 @@ export function LoginApp() {
           </div>
           {attempted && !phoneOk ? <p className="auth-error">Masukkan nomor WhatsApp yang aktif.</p> : null}
         </div>
+        <div className="auth-field">
+          <label htmlFor="auth-code">
+            Kode booking <span className="is-alert" aria-hidden="true">*</span>
+          </label>
+          <div className={attempted && !photographerLogin && !codeOk ? "auth-input is-invalid" : "auth-input"}>
+            <Asset name="lock" width="13.3333" height="17.5" />
+            <input
+              id="auth-code"
+              value={code}
+              onChange={(event) => setCode(event.target.value.toUpperCase())}
+              placeholder="Kode dari setelah pembayaran"
+              autoComplete="one-time-code"
+            />
+          </div>
+          {attempted && !photographerLogin && !codeOk ? <p className="auth-error">Masukkan kode booking.</p> : null}
+        </div>
         <PasswordField
           id="auth-password"
-          label="Kata Sandi"
+          label="Kata sandi fotografer"
           value={password}
           onChange={setPassword}
-          placeholder="Masukkan kata sandi"
-          invalid={attempted && !passwordOk}
+          placeholder="Kosongkan jika kamu klien"
+          invalid={attempted && photographerLogin && !passwordOk}
           autoComplete="current-password"
           starClass="is-alert"
-          aside={<a className="auth-forgot" href="/ganti-sandi">Lupa kata sandi?</a>}
         />
-        {attempted && !passwordOk ? <p className="auth-error">Kata sandi minimal 8 karakter.</p> : null}
+        {attempted && photographerLogin && !passwordOk ? <p className="auth-error">Kata sandi fotografer minimal 8 karakter. Ganti sandi lewat admin.</p> : null}
         {error ? <p className="auth-error">{error}</p> : null}
         <label className="auth-check">
           <input type="checkbox" checked={remember} onChange={(event) => setRemember(event.target.checked)} />

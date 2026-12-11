@@ -1,4 +1,5 @@
 import { readProgress, setStage } from "./admin/store";
+import { matchClientBooking } from "./localSchedule";
 import { saveFeedback } from "./feedback";
 import * as localSchedule from "./localSchedule";
 
@@ -158,6 +159,29 @@ export function setPhotoToken(token) {
 
 export function loginStaff(body) {
   return request("/api/staff/login", { method: "POST", body });
+}
+
+export async function loginClient({ phone, code }) {
+  if (await usesLocalStore()) {
+    const booking = matchClientBooking(phone, code);
+    if (!booking) {
+      const error = new Error("Nomor WhatsApp atau kode booking tidak cocok.");
+      error.status = 401;
+      throw error;
+    }
+    return { name: booking.name, bookingId: booking.id, local: true };
+  }
+  return request("/api/client/login", { method: "POST", body: { phone, code } });
+}
+
+export async function loadMyBooking(session) {
+  if (!session?.bookingId) throw new Error("Sesi klien berakhir. Masuk lagi.");
+  if (await usesLocalStore()) {
+    const booking = matchClientBooking(session.identity, session.gate);
+    if (!booking || booking.id !== session.bookingId) throw new Error("Sesi klien berakhir. Masuk lagi.");
+    return { booking, stage: readProgress()[booking.id] || 1 };
+  }
+  return request("/api/client/booking", { auth: true, token: session.clientToken });
 }
 
 export function saveServerAccounts(accounts) {

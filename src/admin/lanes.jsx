@@ -14,6 +14,10 @@ function labelTime(minutes) {
   return `${hour}:${minute}`;
 }
 
+function clockLabel(value) {
+  return String(value || "").slice(0, 5).replace(":", ".");
+}
+
 function axisFor(bookings, date) {
   let min = 7 * 60;
   let max = 13 * 60;
@@ -88,9 +92,9 @@ export function DayLanes({ date, photographers, bookings, highlightId = "", onSh
                         width: `${Math.min(width, 100 - Math.max(left, 0))}%`,
                         background: COLORS[index % COLORS.length],
                       }}
-                      title={`${booking.name} · ${booking.startTime}–${booking.endTime || ""}`}
+                      title={`${booking.name} · ${clockLabel(booking.startTime)}—${clockLabel(booking.endTime || labelTime(end))}`}
                     >
-                      {booking.name}
+                      {clockLabel(booking.startTime)}—{clockLabel(booking.endTime || labelTime(end))}
                     </div>
                   );
                 })}

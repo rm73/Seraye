@@ -285,6 +285,7 @@ export default function AdminApp() {
             onDeleteMock={(id) => run(() => deleteAdminMock(id), "Mock customer dihapus.")}
             onAssign={(booking, photographer) => run(() => saveAdminBooking({ ...booking, photographer }, "PUT"), "Fotografer diperbarui.")}
             onPayment={(booking, paymentStatus) => run(() => saveAdminBooking({ ...booking, paymentStatus }, "PUT"), "Status pembayaran diperbarui.")}
+            onStage={(id, stage) => run(() => saveProgress(id, stage), "Progres diperbarui.")}
           />
         ) : null}
         {page === "orders" ? (

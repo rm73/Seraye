@@ -4,6 +4,25 @@ export function rupiah(amount) {
   return `Rp${Number(amount).toLocaleString("id-ID")}`;
 }
 
+export function makeAccessCode() {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = new Uint8Array(8);
+  if (globalThis.crypto?.getRandomValues) globalThis.crypto.getRandomValues(bytes);
+  else bytes.forEach((_, index) => { bytes[index] = Math.floor(Math.random() * 256); });
+  return Array.from(bytes, (value) => alphabet[value % alphabet.length]).join("");
+}
+
+export function sameCode(left, right) {
+  const a = String(left || "").trim().toUpperCase();
+  const b = String(right || "").trim().toUpperCase();
+  const length = Math.max(a.length, b.length);
+  let diff = a.length === b.length ? 0 : 1;
+  for (let index = 0; index < length; index += 1) {
+    diff |= (a.charCodeAt(index) || 0) ^ (b.charCodeAt(index) || 0);
+  }
+  return diff === 0 && a.length >= 6;
+}
+
 export function buildBookingId({ date, startTime, code }) {
   const [year, month, day] = date.split("-");
   const start = startTime.slice(0, 5).replace(":", "");

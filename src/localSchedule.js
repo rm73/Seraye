@@ -1,4 +1,4 @@
-import { buildBookingId, buildMockId, isActiveWhatsApp, isGoogleMapsLink } from "./booking";
+import { buildBookingId, buildMockId, isActiveWhatsApp, isGoogleMapsLink, makeAccessCode, sameCode } from "./booking";
 import { packages } from "./data";
 import {
   addMinutes,
@@ -31,8 +31,16 @@ function findPackage(packageId) {
   return packages.find((item) => item.id === packageId);
 }
 
-function paymentStatusValue(value, fallback = "dp") {
-  return value === "pelunasan" ? "pelunasan" : value === "dp" ? "dp" : fallback;
+function paymentStatusValue(value, fallback = "belum") {
+  if (value === "pelunasan" || value === "dp" || value === "belum") return value;
+  return fallback;
+}
+
+function phoneKey(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (digits.startsWith("62")) return digits;
+  if (digits.startsWith("0")) return `62${digits.slice(1)}`;
+  return digits;
 }
 
 function mockBooking({ name, whatsapp, date, startTime, packageId, location, notes, photographer, source, paymentStatus }) {
@@ -160,7 +168,9 @@ function seedState() {
 
 function normalizeState(parsed) {
   return {
-    bookings: Array.isArray(parsed?.bookings) ? parsed.bookings : [],
+    bookings: (Array.isArray(parsed?.bookings) ? parsed.bookings : []).map((booking) => (
+      booking?.accessCode ? booking : { ...booking, accessCode: makeAccessCode() }
+    )),
     blocks: Array.isArray(parsed?.blocks) ? parsed.blocks : [],
     photographers: normalizePhotographers(parsed?.photographers),
     mocks: Array.isArray(parsed?.mocks) ? parsed.mocks : [],
@@ -266,7 +276,12 @@ function buildRecord(input, existing) {
     muaMap,
     totalPrice: Number(input.totalPrice) || selected.price,
     bookingFee: Number(input.bookingFee) || 100000,
-    paymentStatus: paymentStatusValue(input.paymentStatus, existing?.paymentStatus || "dp"),
+    paymentStatus: paymentStatusValue(
+      input.paymentStatus,
+      existing?.paymentStatus || (input.paymentProofName ? "dp" : "belum"),
+    ),
+    accessCode: existing?.accessCode || makeAccessCode(),
+    driveUrl: cleanText(input.driveUrl, 400) || existing?.driveUrl || "",
     photographer: existing?.photographer || "",
     sortOrder: Number.isFinite(Number(input.sortOrder))
       ? Number(input.sortOrder)
@@ -282,6 +297,12 @@ function saveBooking(state, record) {
   if (index >= 0) bookings[index] = record;
   else bookings.push(record);
   return { ...state, bookings };
+}
+
+export function matchClientBooking(phone, code) {
+  const key = phoneKey(phone);
+  if (!key || !sameCode(code, code)) return null;
+  return readState().bookings.find((booking) => phoneKey(booking.whatsapp) === key && sameCode(booking.accessCode, code)) || null;
 }
 
 export function createClientBooking(input) {
@@ -429,6 +450,11 @@ function buildMock(input, existing) {
     date: /^\d{4}-\d{2}-\d{2}$/.test(String(input.date || "")) ? input.date : "",
     startTime: normalizeTime(input.startTime),
     extraPhotos: Math.max(0, Number(input.extraPhotos) || 0),
+    makeupDate: cleanText(input.makeupDate, 10),
+    makeupTime: normalizeTime(input.makeupTime),
+    hairStyle: cleanText(input.hairStyle, 20),
+    muaAddress: cleanText(input.muaAddress, 240),
+    muaMap: cleanText(input.muaMap, 300),
     createdAt: existing?.createdAt || new Date().toISOString(),
   };
 }

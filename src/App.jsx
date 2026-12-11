@@ -235,6 +235,10 @@ export default function App() {
   const [hairStyle, setHairStyle] = useState("");
   const [muaAddress, setMuaAddress] = useState("");
   const [muaMap, setMuaMap] = useState("");
+  const [dpChoice, setDpChoice] = useState(0);
+  const [botField, setBotField] = useState("");
+  const [receipt, setReceipt] = useState(null);
+  const openedAt = useRef(Date.now());
   const [openFaqs, setOpenFaqs] = useState(() => new Set());
   const [showTop, setShowTop] = useState(false);
   const [attempted, setAttempted] = useState(false);
@@ -279,7 +283,9 @@ export default function App() {
   const needsMuaFields = Boolean(selected.includesMua);
   const photoFee = extraPhotos * PHOTO_ADDON;
   const totalPrice = selected.price + photoFee;
-  const bookingFee = needsMuaFields ? MUA_DP : STANDARD_DP;
+  const minDp = needsMuaFields ? MUA_DP : STANDARD_DP;
+  const maxDp = Math.max(minDp, Math.floor(totalPrice * 0.8));
+  const bookingFee = Math.min(maxDp, Math.max(minDp, dpChoice || minDp));
   const balance = Math.max(totalPrice - bookingFee, 0);
   const today = todayStamp();
   const makeupMin = date ? (shiftStamp(date, -3) > today ? shiftStamp(date, -3) : today) : today;
@@ -549,10 +555,14 @@ export default function App() {
   async function recordBooking(source) {
     setAttempted(true);
     if (!canBook) return false;
+    if (botField.trim() || Date.now() - openedAt.current < 4000) {
+      setScheduleError("Pemesanan ditolak. Muat ulang halaman, lalu isi form seperti biasa.");
+      return false;
+    }
     setSaving(true);
     setScheduleError("");
     try {
-      await createClientBooking({
+      const saved = await createClientBooking({
         id: bookingId,
         name,
         whatsapp,
@@ -571,12 +581,17 @@ export default function App() {
         muaMap: needsMuaFields ? muaMap : "",
         totalPrice,
         bookingFee,
+        paymentStatus: "dp",
         paymentProofName: proof?.name || "",
       });
       if (proof?.src) savePaymentProof(bookingId, proof);
       const data = await loadAvailability();
       setSchedule(data);
-      return true;
+      const booking = saved?.booking;
+      if (booking?.accessCode) {
+        setReceipt({ id: booking.id, code: booking.accessCode, name: booking.name });
+      }
+      return booking || true;
     } catch (reason) {
       setScheduleError(reason.message);
       return false;
@@ -588,7 +603,8 @@ export default function App() {
   async function continueWhatsApp() {
     const saved = await recordBooking("whatsapp");
     if (!saved) return;
-    window.open(whatsAppHref, "_blank", "noopener");
+    const codeLine = saved.accessCode ? `\n\nKode akses: ${saved.accessCode}\nMasuk website dengan nomor WhatsApp dan kode ini.` : "";
+    window.open(buildWhatsAppUrl(`${message}${codeLine}`), "_blank", "noopener");
   }
 
   async function copyMessage() {
@@ -699,6 +715,10 @@ export default function App() {
                 if (!ready) setAttempted(true);
               }}
             >
+              <label className="hp-field" aria-hidden="true">
+                Perusahaan
+                <input tabIndex={-1} autoComplete="off" value={botField} onChange={(event) => setBotField(event.target.value)} />
+              </label>
               <div className="field-row">
                 <label>
                   Nama Lengkap
@@ -951,6 +971,22 @@ export default function App() {
                   <li>Setelah membayar, kamu menyetujui semua persyaratan dan ketentuan yang berlaku di Seraye Moments.</li>
                   <li>Setelah berhasil, website mengarahkan ke WhatsApp admin Seraye. Mohon teruskan chat untuk mengonfirmasi booking.</li>
                 </ol>
+                {receipt ? (
+                  <p className="account-alert is-ready" role="status">
+                    Booking berhasil untuk {receipt.name}. Kode akses {receipt.code}. Simpan kode ini bersama nomor WhatsApp untuk masuk, kurasi, dan unduh foto.
+                  </p>
+                ) : null}
+                <label className="dp-range">
+                  Nominal DP, bisa dinaikkan sampai 80%
+                  <input
+                    type="range"
+                    min={minDp}
+                    max={maxDp}
+                    step={10000}
+                    value={bookingFee}
+                    onChange={(event) => setDpChoice(Number(event.target.value))}
+                  />
+                </label>
                 <div className="pay-amount">
                   <span>Nominal DP</span>
                   <strong>{rupiah(bookingFee)}</strong>

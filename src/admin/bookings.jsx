@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
-import { isActiveWhatsApp, rupiah } from "../booking";
+import { isActiveWhatsApp, rupiah, buildWhatsAppUrl } from "../booking";
 import { PHOTO_ADDON } from "../data";
+import { readPaymentProof } from "../paymentProofs";
 import { addMinutes, packageMinutes, takenPhotographers } from "../schedule";
-import { readCatalogPackages } from "./store";
+import { readCatalogPackages, stageFrom } from "./store";
 import { ConfirmDialog, formatLong, Icon, Modal, whatsAppLink } from "./ui";
 
 function packageOptions() {
@@ -10,7 +11,7 @@ function packageOptions() {
   return live.length ? live : [];
 }
 
-export function BookingsPage({ schedule, onSave, onDelete, onSaveMock, onDeleteMock, onAssign, onPayment, editRequest, onConsumeEdit }) {
+export function BookingsPage({ schedule, onSave, onDelete, onSaveMock, onDeleteMock, onAssign, onPayment, onStage, editRequest, onConsumeEdit }) {
   const [filterDate, setFilterDate] = useState("");
   const [query, setQuery] = useState("");
   const [packageFilter, setPackageFilter] = useState("");
@@ -27,7 +28,7 @@ export function BookingsPage({ schedule, onSave, onDelete, onSaveMock, onDeleteM
       ...schedule.bookings.map((booking) => booking.date),
       ...schedule.mocks.map((mock) => mock.date),
     ].filter(Boolean));
-    return [...stamps].sort();
+    return [...stamps].sort().reverse();
   }, [schedule]);
 
   function matches(item) {
@@ -59,7 +60,7 @@ export function BookingsPage({ schedule, onSave, onDelete, onSaveMock, onDeleteM
           <input type="date" value={filterDate} onChange={(event) => setFilterDate(event.target.value)} />
         </label>
         <button type="button" className="v2-btn v2-btn-line" onClick={() => setFilterDate("")}>Lihat semua</button>
-        <button type="button" className="v2-btn v2-btn-line" onClick={() => { setError(""); setMockDraft({ name: "", whatsapp: "", packageId: options[0]?.id || "sekejap", location: "", notes: "", date: "", startTime: "", extraPhotos: 0 }); }}>
+        <button type="button" className="v2-btn v2-btn-line" onClick={() => { setError(""); setMockDraft({ name: "", whatsapp: "", packageId: options[0]?.id || "sekejap", location: "", notes: "", date: "", startTime: "", extraPhotos: 0, makeupDate: "", makeupTime: "", hairStyle: "", muaAddress: "", muaMap: "" }); }}>
           Tambah mock customer
         </button>
       </div>
@@ -100,6 +101,8 @@ export function BookingsPage({ schedule, onSave, onDelete, onSaveMock, onDeleteM
                 onDelete={() => setPendingDelete({ kind: "booking", item: booking })}
                 onAssign={onAssign}
                 onPayment={onPayment}
+                onStage={onStage}
+                stage={stageFrom(schedule.progress, booking.id)}
               />
             ))}
             {dayMocks.map((mock) => (
@@ -171,7 +174,7 @@ export function BookingsPage({ schedule, onSave, onDelete, onSaveMock, onDeleteM
             <label>Nama<input value={mockDraft.name} onChange={(event) => setMockDraft({ ...mockDraft, name: event.target.value })} /></label>
             <label>WhatsApp<input value={mockDraft.whatsapp} onChange={(event) => setMockDraft({ ...mockDraft, whatsapp: event.target.value })} /></label>
             <label>Tanggal<input type="date" value={mockDraft.date || ""} onChange={(event) => setMockDraft({ ...mockDraft, date: event.target.value })} /></label>
-            <label>Jam mulai<input type="time" value={mockDraft.startTime || ""} onChange={(event) => setMockDraft({ ...mockDraft, startTime: event.target.value })} /></label>
+            <label>Jam<input type="time" value={mockDraft.startTime || ""} onChange={(event) => setMockDraft({ ...mockDraft, startTime: event.target.value })} /></label>
             <label>
               Paket
               <select value={mockDraft.packageId} onChange={(event) => setMockDraft({ ...mockDraft, packageId: event.target.value })}>
@@ -179,7 +182,15 @@ export function BookingsPage({ schedule, onSave, onDelete, onSaveMock, onDeleteM
               </select>
             </label>
             <label>Add-on foto<input type="number" min="0" value={Number(mockDraft.extraPhotos) || 0} onChange={(event) => setMockDraft({ ...mockDraft, extraPhotos: Number(event.target.value) || 0 })} /></label>
-            <label className="is-wide">Lokasi<input value={mockDraft.location} onChange={(event) => setMockDraft({ ...mockDraft, location: event.target.value })} /></label>
+            <label className="is-wide">Lokasi fotografer<input value={mockDraft.location} onChange={(event) => setMockDraft({ ...mockDraft, location: event.target.value })} /></label>
+            {mockDraft.packageId === "sempurna" ? (
+              <>
+                <label>Tanggal makeup<input type="date" value={mockDraft.makeupDate || ""} onChange={(event) => setMockDraft({ ...mockDraft, makeupDate: event.target.value })} /></label>
+                <label>Estimasi jam makeup<input type="time" value={mockDraft.makeupTime || ""} onChange={(event) => setMockDraft({ ...mockDraft, makeupTime: event.target.value })} /></label>
+                <label>Hijabdo/Hairdo<input value={mockDraft.hairStyle || ""} onChange={(event) => setMockDraft({ ...mockDraft, hairStyle: event.target.value })} /></label>
+                <label className="is-wide">Lokasi MUA<input value={mockDraft.muaAddress || ""} onChange={(event) => setMockDraft({ ...mockDraft, muaAddress: event.target.value })} /></label>
+              </>
+            ) : null}
             <label className="is-wide">Catatan<textarea rows={3} value={mockDraft.notes} onChange={(event) => setMockDraft({ ...mockDraft, notes: event.target.value })} /></label>
           </div>
           {error ? <p className="v2-error">{error}</p> : null}
@@ -228,11 +239,19 @@ function duplicateFlagsFor(items) {
   return flags;
 }
 
-function BookingCard({ booking, photographers, bookings, duplicateFlag = "", onEdit, onDelete, onAssign, onPayment }) {
+function BookingCard({ booking, photographers, bookings, duplicateFlag = "", stage = 1, onEdit, onDelete, onAssign, onPayment, onStage }) {
   const taken = takenPhotographers(bookings, booking.date, booking.startTime, booking.endTime, booking.id);
   const photographer = photographers.find((item) => item.id === booking.photographer);
   const mua = booking.packageId === "sempurna" || booking.includeMua ? booking : null;
   const mapHref = booking.muaMap || (booking.location ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(booking.location)}` : "");
+  const proof = readPaymentProof(booking.id);
+  const payStatus = booking.paymentStatus === "pelunasan" ? "pelunasan" : proof || booking.paymentStatus === "dp" ? "dp" : "belum";
+  const photoChat = buildWhatsAppUrl(
+    `Halo, lokasi fotografer untuk ${booking.name}: ${booking.location || "-"}, jam ${booking.startTime || "-"}.`,
+  );
+  const muaChat = buildWhatsAppUrl(
+    `Halo, lokasi makeup untuk ${booking.name}: ${booking.muaAddress || "-"}, estimasi jam makeup ${booking.makeupTime || "-"}.`,
+  );
   return (
     <article className="v2-booking">
       {duplicateFlag === "latest" ? <p className="admin-dup is-latest">Data terbaru — duplikat lain bisa dihapus manual</p> : null}
@@ -245,36 +264,44 @@ function BookingCard({ booking, photographers, bookings, duplicateFlag = "", onE
         <Field label="Nomor WA" value={<a href={whatsAppLink(booking.whatsapp)} target="_blank" rel="noreferrer">{booking.whatsapp}</a>} />
         <Field label="Lokasi" value={booking.location} />
         <Field label="Catatan" value={booking.notes?.trim() || "—"} />
-        <Field label="Jam mulai" value={booking.startTime} />
+        <Field label="Jam" value={booking.startTime ? `${booking.startTime}${booking.endTime ? `–${booking.endTime}` : ""}` : "—"} />
         <Field label="Tanggal" value={formatLong(booking.date)} />
-        <div className="v2-mua">
-          <strong>Info fotografer</strong>
-          <p>Fotografer: {photographer?.name || "Belum ditugaskan"}</p>
-          <p>WhatsApp: {photographer?.phone || "—"}</p>
-          <p>Tanggal: {formatLong(booking.date)}</p>
-          <p>Jam: {booking.startTime ? `${booking.startTime}${booking.endTime ? `–${booking.endTime}` : ""}` : "—"}</p>
-          <p>Lokasi: {booking.location || "—"}</p>
-          <p>Google Maps: {mapHref ? <a href={mapHref} target="_blank" rel="noreferrer">Buka peta</a> : "—"}</p>
-        </div>
-        {mua ? (
+        <div className="v2-role-split">
           <div className="v2-mua">
-            <strong>Detail MUA</strong>
-            <p>Tanggal make up: {mua.makeupDate || "—"}</p>
-            <p>Jam make up: {mua.makeupTime || "—"}</p>
-            <p>Hijabdo/Hairdo: {mua.hairStyle || "—"}</p>
-            <p>Alamat lengkap: {mua.muaAddress || "—"}</p>
-            <p>Google Maps: {mua.muaMap || "—"}</p>
+            <strong>Fotografer</strong>
+            <p>Nama: {photographer?.name || "Belum ditugaskan"}</p>
+            <p>WhatsApp: {photographer?.phone || "—"}</p>
+            <p>Tanggal: {formatLong(booking.date)}</p>
+            <p>Jam: {booking.startTime ? `${booking.startTime}${booking.endTime ? `–${booking.endTime}` : ""}` : "—"}</p>
+            <p>Lokasi: {booking.location || "—"}</p>
+            <p><a href={photoChat} target="_blank" rel="noreferrer">Template chat lokasi fotografer</a></p>
           </div>
-        ) : null}
+          {mua ? (
+            <div className="v2-mua">
+              <strong>MUA</strong>
+              <p>Tanggal make up: {mua.makeupDate || "—"}</p>
+              <p>Estimasi jam makeup: {mua.makeupTime || "—"}</p>
+              <p>Hijabdo/Hairdo: {mua.hairStyle || "—"}</p>
+              <p>Lokasi: {mua.muaAddress || "—"}</p>
+              <p>Google Maps: {mua.muaMap ? <a href={mapHref} target="_blank" rel="noreferrer">Buka peta</a> : "—"}</p>
+              <p><a href={muaChat} target="_blank" rel="noreferrer">Template chat lokasi & jam makeup</a></p>
+            </div>
+          ) : null}
+        </div>
       </div>
       <div className="v2-card-actions">
         <label>
           Status bayar
-          <select value={booking.paymentStatus === "pelunasan" ? "pelunasan" : "dp"} onChange={(event) => onPayment(booking, event.target.value)}>
+          <select value={payStatus} onChange={(event) => onPayment(booking, event.target.value)}>
+            <option value="belum">Belum bayar</option>
             <option value="dp">DP</option>
             <option value="pelunasan">Pelunasan</option>
           </select>
         </label>
+        {proof ? <p className="v2-hint">Status DP mengikuti bukti pembayaran yang sudah diunggah.</p> : null}
+        <button type="button" className="v2-btn v2-btn-forest" disabled={!onStage || stage >= 5} onClick={() => onStage?.(booking.id, Math.min(5, stage + 1))}>
+          Update progres
+        </button>
         <label>
           Fotografer
           <select value={booking.photographer || ""} onChange={(event) => onAssign(booking, event.target.value)}>
@@ -350,7 +377,8 @@ function BookingEditor({ draft, bookings, photographers, options, error, onChang
         </label>
         <label>
           Status Pembayaran
-          <select value={draft.paymentStatus || "dp"} onChange={(event) => onChange("paymentStatus", event.target.value)}>
+          <select value={draft.paymentStatus || "belum"} onChange={(event) => onChange("paymentStatus", event.target.value)}>
+            <option value="belum">Belum bayar</option>
             <option value="dp">DP (Uang Muka Diterima)</option>
             <option value="pelunasan">Pelunasan</option>
           </select>
@@ -365,6 +393,10 @@ function BookingEditor({ draft, bookings, photographers, options, error, onChang
               </option>
             ))}
           </select>
+        </label>
+        <label className="is-wide">
+          Tautan Google Drive
+          <input value={draft.driveUrl || ""} onChange={(event) => onChange("driveUrl", event.target.value)} placeholder="Hanya admin yang menempelkan tautan Drive" />
         </label>
         <label className="is-wide">
           Catatan Khusus Klien

@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { buildMockId, isActiveWhatsApp, isGoogleMapsLink } from "../src/booking.js";
+import { buildMockId, isActiveWhatsApp, isGoogleMapsLink, makeAccessCode, sameCode } from "../src/booking.js";
 import { packages } from "../src/data.js";
 import {
   addMinutes,
@@ -147,8 +147,9 @@ function publicSchedule(state) {
   };
 }
 
-function paymentStatusValue(value, fallback = "dp") {
-  return value === "pelunasan" ? "pelunasan" : value === "dp" ? "dp" : fallback;
+function paymentStatusValue(value, fallback = "belum") {
+  if (value === "pelunasan" || value === "dp" || value === "belum") return value;
+  return fallback;
 }
 
 function buildRecord(input, existing) {
@@ -203,7 +204,12 @@ function buildRecord(input, existing) {
     muaMap,
     totalPrice: Number(input.totalPrice) || selected.price,
     bookingFee: Number(input.bookingFee) || 100000,
-    paymentStatus: paymentStatusValue(input.paymentStatus, existing?.paymentStatus || "dp"),
+    paymentStatus: paymentStatusValue(
+      input.paymentStatus,
+      existing?.paymentStatus || (input.paymentProofName ? "dp" : "belum"),
+    ),
+    accessCode: existing?.accessCode || makeAccessCode(),
+    driveUrl: cleanText(input.driveUrl, 400) || existing?.driveUrl || "",
     photographer: existing?.photographer || "",
     sortOrder: Number.isFinite(Number(input.sortOrder))
       ? Number(input.sortOrder)
@@ -273,6 +279,11 @@ function buildMock(input, existing) {
     date: /^\d{4}-\d{2}-\d{2}$/.test(String(input.date || "")) ? input.date : "",
     startTime: normalizeTime(input.startTime),
     extraPhotos: Math.max(0, Number(input.extraPhotos) || 0),
+    makeupDate: cleanText(input.makeupDate, 10),
+    makeupTime: normalizeTime(input.makeupTime),
+    hairStyle: cleanText(input.hairStyle, 20),
+    muaAddress: cleanText(input.muaAddress, 240),
+    muaMap: cleanText(input.muaMap, 300),
     createdAt: existing?.createdAt || new Date().toISOString(),
   };
 }
@@ -601,6 +612,69 @@ async function handleStaffLogin(req, res) {
   return send(res, 200, { role: "client", name: account.name });
 }
 
+function photographerBooking(booking) {
+  return {
+    id: booking.id,
+    name: booking.name,
+    date: booking.date,
+    startTime: booking.startTime,
+    endTime: booking.endTime,
+    packageId: booking.packageId,
+    packageName: booking.packageName,
+    location: booking.location,
+    notes: booking.notes,
+    extraPhotos: booking.extraPhotos,
+    includeMua: booking.includeMua,
+    makeupDate: booking.makeupDate,
+    makeupTime: booking.makeupTime,
+    photographer: booking.photographer,
+    createdAt: booking.createdAt,
+  };
+}
+
+const clientAttempts = new Map();
+
+async function handleClientLogin(req, res) {
+  if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
+  const body = await readBody(req);
+  const phone = phoneKey(body.phone);
+  const code = cleanText(body.code, 12);
+  const bucket = clientAttempts.get(phone) || { n: 0, until: 0 };
+  if (Date.now() < bucket.until) {
+    return send(res, 429, { message: "Terlalu banyak percobaan. Coba lagi beberapa menit lagi." });
+  }
+  const state = await readState();
+  const booking = (state.bookings || []).find((item) => phoneKey(item.whatsapp) === phone && sameCode(item.accessCode, code));
+  if (!booking) {
+    bucket.n += 1;
+    if (bucket.n >= 5) {
+      bucket.until = Date.now() + 10 * 60 * 1000;
+      bucket.n = 0;
+    }
+    clientAttempts.set(phone, bucket);
+    return send(res, 401, { message: "Nomor WhatsApp atau kode booking tidak cocok." });
+  }
+  clientAttempts.delete(phone);
+  return send(res, 200, {
+    name: booking.name,
+    bookingId: booking.id,
+    token: signToken({ role: "client", bookingId: booking.id, phone }),
+  });
+}
+
+async function handleClientSession(req, res) {
+  const token = readToken(req);
+  if (token?.role !== "client" || !token.bookingId) return send(res, 401, { message: "Sesi klien berakhir. Masuk lagi." });
+  if (req.method !== "GET") return send(res, 405, { message: "Metode tidak didukung." });
+  const state = await readState();
+  const booking = (state.bookings || []).find((item) => item.id === token.bookingId && phoneKey(item.whatsapp) === token.phone);
+  if (!booking) return send(res, 404, { message: "Booking tidak ditemukan." });
+  const stage = Number(state.progress?.[booking.id]) || 1;
+  const view = { ...booking };
+  if (stage < 5) delete view.driveUrl;
+  return send(res, 200, { booking: view, stage });
+}
+
 async function handlePhotographerSchedule(req, res) {
   const token = readToken(req);
   if (token?.role !== "photographer") return send(res, 401, { message: "Sesi fotografer berakhir. Masuk lagi." });
@@ -609,9 +683,10 @@ async function handlePhotographerSchedule(req, res) {
   return send(res, 200, {
     photographerId: token.photographerId,
     photographers: state.photographers,
-    bookings: state.bookings,
+    bookings: (state.bookings || []).map(photographerBooking),
     blocks: state.blocks,
     progress: state.progress || {},
+    edits: state.edits || {},
   });
 }
 
@@ -625,25 +700,33 @@ async function handleProgress(req, res) {
   const id = cleanText(body.id, 40);
   const stage = Number(body.stage);
   if (!id || stage < 1 || stage > 5) return send(res, 400, { message: "Tahap tidak dikenali." });
-  if (token.role === "photographer" && ![1, 2, 4, 5].includes(stage)) {
-    return send(res, 403, { message: "Kurasi klien ditandai dari pilihan klien, bukan dari akun fotografer." });
+  if (token.role === "photographer" && ![3, 4].includes(stage)) {
+    return send(res, 403, { message: "Fotografer mulai dari kurasi. Drive final hanya diatur admin." });
   }
   const next = await updateState((state) => {
+    const edits = { ...(state.edits || {}) };
     if (token.role === "photographer") {
       const booking = state.bookings.find((item) => item.id === id);
       if (!booking || booking.photographer !== token.photographerId) {
         throw Object.assign(new Error("Pesanan ini bukan penugasanmu."), { status: 403 });
       }
+      if (stage === 4) {
+        const used = Number(edits[id]) || 0;
+        if (used >= 3) throw Object.assign(new Error("Hasil edit untuk pesanan ini sudah 3 kali."), { status: 403 });
+        edits[id] = used + 1;
+      }
     }
-    return { ...state, progress: { ...(state.progress || {}), [id]: stage } };
+    return { ...state, edits, progress: { ...(state.progress || {}), [id]: stage } };
   });
-  return send(res, 200, { progress: next.progress });
+  return send(res, 200, { progress: next.progress, edits: next.edits || {} });
 }
 
 const routes = {
   "/api/auth": handleAuth,
   "/api/availability": handleAvailability,
   "/api/bookings": handleClientBooking,
+  "/api/client/login": handleClientLogin,
+  "/api/client/booking": handleClientSession,
   "/api/feedback": handleFeedback,
   "/api/admin/schedule": handleAdminSchedule,
   "/api/admin/bookings": handleAdminBookings,

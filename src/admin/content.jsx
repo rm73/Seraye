@@ -368,13 +368,27 @@ export function FaqPage() {
             </div>
           </header>
           <div className="v2-faq-list">
-            {group.items.map((item) => (
+            {group.items.map((item, index) => (
               <article key={item.id}>
                 <div>
                   <strong>{item.question}</strong>
                   <p>{item.answer}</p>
                 </div>
                 <div className="v2-actions">
+                  <button type="button" aria-label="Naikkan pertanyaan" disabled={index === 0} onClick={() => setFaq(faq.map((entry) => {
+                    if (entry.id !== group.id || index === 0) return entry;
+                    const items = entry.items.slice();
+                    const [moved] = items.splice(index, 1);
+                    items.splice(index - 1, 0, moved);
+                    return { ...entry, items };
+                  }))}>Naik</button>
+                  <button type="button" aria-label="Turunkan pertanyaan" disabled={index === group.items.length - 1} onClick={() => setFaq(faq.map((entry) => {
+                    if (entry.id !== group.id || index === entry.items.length - 1) return entry;
+                    const items = entry.items.slice();
+                    const [moved] = items.splice(index, 1);
+                    items.splice(index + 1, 0, moved);
+                    return { ...entry, items };
+                  }))}>Turun</button>
                   <button type="button" aria-label="Ubah pertanyaan" onClick={() => setDraft({ groupId: group.id, ...item })}><Icon name="pencil" /></button>
                   <button type="button" aria-label="Hapus pertanyaan" onClick={() => setPending({ kind: "item", group, item })}><Icon name="trash" /></button>
                 </div>
@@ -384,7 +398,7 @@ export function FaqPage() {
         </section>
       ))}
       {category !== null ? (
-        <Modal title="Tambah Kategori" onClose={() => setCategory(null)} footer={<><button type="button" className="v2-btn v2-btn-line" onClick={() => setCategory(null)}>Batal</button><button type="button" className="v2-btn v2-btn-forest" onClick={() => { if (!String(category).trim()) return; setFaq(faq.concat({ id: uid("faq"), title: String(category).trim(), items: [] })); setCategory(null); }}>Simpan</button></>}>
+        <Modal title="Tambah Kategori" onClose={() => setCategory(null)} footer={<><button type="button" className="v2-btn v2-btn-line" onClick={() => setCategory(null)}>Batal</button><button type="button" className="v2-btn v2-btn-forest" onClick={() => { if (!String(category).trim()) return; setFaq([{ id: uid("faq"), title: String(category).trim(), items: [] }, ...faq]); setCategory(null); }}>Simpan</button></>}>
           <label className="v2-solo">Nama kategori *<input value={category} onChange={(event) => setCategory(event.target.value)} /></label>
         </Modal>
       ) : null}
@@ -398,7 +412,7 @@ export function FaqPage() {
               if (group.id !== draft.groupId) return group;
               const items = draft.id
                 ? group.items.map((item) => (item.id === draft.id ? { id: item.id, question: draft.question.trim(), answer: draft.answer.trim() } : item))
-                : group.items.concat({ id: uid("q"), question: draft.question.trim(), answer: draft.answer.trim() });
+                : [{ id: uid("q"), question: draft.question.trim(), answer: draft.answer.trim() }, ...group.items];
               return { ...group, items };
             }));
             setDraft(null);
@@ -533,6 +547,7 @@ export function PortfolioPage() {
                 <button type="button" className="v2-icon-btn" aria-label="Ubah kategori" onClick={() => setCategory(board)}><Icon name="pencil" /></button>
               </h2>
               <div className="v2-actions">
+                <button type="button" className="v2-btn v2-btn-line" onClick={() => setPicked((current) => ({ ...current, [board.id]: board.photos.map((photo) => photo.id) }))}>Pilih semua</button>
                 {selected.length ? (
                   <button type="button" className="v2-btn v2-btn-line" onClick={() => setPending({ kind: "photos", board, ids: selected })}>Hapus {selected.length} foto</button>
                 ) : null}
@@ -565,7 +580,7 @@ export function PortfolioPage() {
                   try {
                     const photos = [];
                     for (const file of files) {
-                      const image = await readImageFile(file);
+                      const image = await readImageFile(file, 30);
                       if (image) photos.push({ id: uid("foto"), src: image.src, full: image.src, alt: board.title, width: 720, height: 900 });
                     }
                     setBoards(boards.map((item) => item.id === board.id ? { ...item, photos: item.photos.concat(photos) } : item));
@@ -618,33 +633,53 @@ export function PortfolioPage() {
 
 export function CurationPage({ schedule }) {
   const [notes, setNotes] = useState(readNotes);
+  const [copied, setCopied] = useState("");
   const progress = schedule.progress || {};
-  const rows = schedule.bookings.filter((booking) => stageFrom(progress, booking.id) >= 3);
+  const rows = schedule.bookings
+    .filter((booking) => stageFrom(progress, booking.id) >= 3)
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
   return (
     <div className="v2-stack">
-      <p className="v2-hint">Kurasi berarti klien sudah memilih foto. Revisi dicatat di sini untuk fotografer saat tahap retouching.</p>
-      {rows.length === 0 ? <p className="v2-empty">Belum ada pesanan yang masuk ke kurasi atau revisi.</p> : null}
-      {rows.map((booking) => (
-        <article className="v2-card v2-curation" key={booking.id}>
-          <header>
-            <h2>{booking.name}</h2>
-            <span>{STAGES[stageFrom(progress, booking.id) - 1]?.label} · {formatLong(booking.date)}</span>
-          </header>
-          <label>
-            Catatan kurasi / revisi
-            <textarea
-              rows={3}
-              value={notes[booking.id] || ""}
-              onChange={(event) => {
-                const next = { ...notes, [booking.id]: event.target.value };
-                setNotes(next);
-                saveNote(booking.id, event.target.value);
+      <p className="v2-hint">Tampilan mengikuti klien aktif fotografer. Catatan bisa disalin untuk dikirim.</p>
+      {rows.length === 0 ? <p className="v2-empty">Belum ada pesanan yang masuk ke kurasi.</p> : null}
+      {rows.map((booking) => {
+        const stage = stageFrom(progress, booking.id);
+        const note = notes[booking.id] || "";
+        return (
+          <article className="v2-card v2-order" key={booking.id}>
+            <h3>{formatLong(booking.date)} – {booking.name}</h3>
+            <p>Jam temu {booking.startTime}–{booking.endTime || "—"} · {booking.packageName} · {booking.location || "—"}</p>
+            <p className="v2-hint">Tahap {stage}. {STAGES[stage - 1]?.label}</p>
+            <label>
+              Catatan kurasi
+              <textarea
+                rows={3}
+                value={note}
+                onChange={(event) => {
+                  const next = { ...notes, [booking.id]: event.target.value };
+                  setNotes(next);
+                  saveNote(booking.id, event.target.value);
+                }}
+                placeholder="Contoh: klien memilih 18 foto, minta tone lebih hangat."
+              />
+            </label>
+            <button
+              type="button"
+              className="v2-btn v2-btn-line"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(note || `${booking.name} · ${booking.startTime}–${booking.endTime || ""}`);
+                  setCopied(booking.id);
+                } catch {
+                  setCopied("");
+                }
               }}
-              placeholder="Contoh: klien memilih 18 foto, minta tone lebih hangat."
-            />
-          </label>
-        </article>
-      ))}
+            >
+              {copied === booking.id ? "Tersalin" : "Salin catatan"}
+            </button>
+          </article>
+        );
+      })}
     </div>
   );
 }

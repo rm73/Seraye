@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { submitFeedback } from "./api";
+import { loadMyBooking, submitFeedback } from "./api";
 import { buildWhatsAppUrl, rupiah } from "./booking";
-import { clientBookings, downloadWindow, drivePhotoSrc, editLimit, historyOpen } from "./accountData";
+import { downloadWindow, drivePhotoSrc, editLimit, historyOpen } from "./accountData";
 import { clearSession, displayName, readSession, writeSession } from "./session";
 
 const logoSrc = "/assets/logo%20seraye%20moments%20-%20Gold%20(1).png";
@@ -27,9 +27,34 @@ function readJson(key, fallback) {
   }
 }
 
-function readActiveId() {
-  const stored = sessionStorage.getItem(ACTIVE_KEY);
-  return clientBookings.some((item) => item.id === stored) ? stored : clientBookings[0].id;
+function toView(booking, stage) {
+  const phase = stage >= 5 ? "done" : stage >= 2 ? "photos" : "dp";
+  return {
+    id: booking.id,
+    packageName: booking.packageName,
+    dateISO: booking.date,
+    dateLabel: new Date(`${booking.date}T00:00:00`).toLocaleDateString("id-ID", { day: "numeric", month: "long", year: "numeric" }),
+    timeLabel: String(booking.startTime || "").replace(":", "."),
+    location: booking.location || "—",
+    photographer: booking.photographer || "Belum ditugaskan",
+    editedPhotos: 25,
+    addons: Number(booking.extraPhotos) || 0,
+    dp: Number(booking.bookingFee) || 0,
+    phase,
+    photos: Array.isArray(booking.photos) ? booking.photos : [],
+    driveUrl: stage >= 5 ? booking.driveUrl || "" : "",
+    finalDriveISO: stage >= 5 ? booking.date : "",
+    accessCode: booking.accessCode || "",
+  };
+}
+
+function pickWindowOpen(booking) {
+  if (!booking?.dateISO) return false;
+  const end = new Date(`${booking.dateISO}T00:00:00`);
+  end.setDate(end.getDate() + 7);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  return today.getTime() <= end.getTime();
 }
 
 function completedSteps(booking) {
@@ -180,6 +205,10 @@ function Dashboard({ session, booking, bookings, pickCount, dpAsked, onPay, onCh
             <strong>{session.identity}</strong>
           </div>
           <div>
+            <p>Kode booking</p>
+            <strong>{booking.accessCode || "—"}</strong>
+          </div>
+          <div>
             <p>Waktu & lokasi</p>
             <span>{booking.timeLabel} • {booking.location}</span>
           </div>
@@ -228,13 +257,15 @@ function Dashboard({ session, booking, bookings, pickCount, dpAsked, onPay, onCh
   );
 }
 
-function PhotoReview({ booking, picks, onToggle, onNote }) {
+function PhotoReview({ booking, picks, onToggle, onNote, onSelectMany }) {
   const [drafts, setDrafts] = useState({});
   const [noteId, setNoteId] = useState("");
   const [showTop, setShowTop] = useState(false);
+  const [preview, setPreview] = useState(null);
   const limit = editLimit(booking);
   const pickCount = Object.keys(picks).length;
   const download = downloadWindow(booking);
+  const canPick = pickWindowOpen(booking);
 
   useEffect(() => {
     function onScroll() {
@@ -269,12 +300,21 @@ function PhotoReview({ booking, picks, onToggle, onNote }) {
             Dipilih {pickCount} dari {limit}
             <span> ({booking.editedPhotos} edited photo + {booking.addons} add-on)</span>
           </p>
+          <button
+            type="button"
+            className="btn btn-line"
+            disabled={!canPick || pickCount >= limit}
+            onClick={() => onSelectMany(booking.id, booking.photos.map((photo) => photo.id).slice(0, limit))}
+          >
+            Pilih semua
+          </button>
         </div>
+        {!canPick ? <p className="account-alert is-alert" role="status">Batas memilih foto untuk diedit adalah 7 hari setelah tanggal sesi.</p> : null}
         {booking.photos.length ? (
           <>
             <p className="account-muted">
-              {booking.photos.length} foto dari folder Drive fotografer.{" "}
-              <a href={booking.driveUrl} target="_blank" rel="noreferrer">Buka folder</a>
+              {booking.photos.length} foto untuk dipilih.
+              {booking.driveUrl ? <> <a href={booking.driveUrl} target="_blank" rel="noreferrer">Unduh dari Drive</a></> : null}
             </p>
             <div className="account-masonry">
               {booking.photos.map((photo) => {
@@ -283,7 +323,9 @@ function PhotoReview({ booking, picks, onToggle, onNote }) {
                 return (
                   <article key={photo.id} className={picked ? "photo-tile is-picked" : "photo-tile"}>
                     <div className="photo-frame">
-                      <img src={drivePhotoSrc(photo.id, 800)} alt={photo.name} loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+                      <button type="button" className="photo-open" onClick={() => setPreview(photo)}>
+                        <img src={photo.src || drivePhotoSrc(photo.id, 800)} alt={photo.name} loading="lazy" decoding="async" referrerPolicy="no-referrer" />
+                      </button>
                       <span className="photo-shade" />
                       {picked ? (
                         <button
@@ -299,7 +341,7 @@ function PhotoReview({ booking, picks, onToggle, onNote }) {
                           className="photo-check"
                           type="button"
                           aria-label={`Pilih ${photo.name} untuk diedit`}
-                          disabled={atLimit}
+                          disabled={atLimit || !canPick}
                           onClick={() => onToggle(booking.id, photo.id, noteFor(photo.id))}
                         />
                       )}
@@ -328,6 +370,12 @@ function PhotoReview({ booking, picks, onToggle, onNote }) {
           <p className="account-muted">Fotografer belum mengunggah hasil foto untuk booking ini.</p>
         )}
       </section>
+      {preview ? (
+        <div className="photo-preview" role="dialog" aria-modal="true" aria-label="Pratinjau foto">
+          <button type="button" onClick={() => setPreview(null)}>Tutup</button>
+          <img src={preview.src || drivePhotoSrc(preview.id, 1600)} alt={preview.name || "Pratinjau foto"} />
+        </div>
+      ) : null}
       {showTop ? (
         <button className="account-top" type="button" aria-label="Kembali ke atas" onClick={() => window.scrollTo({ top: 0, behavior: "smooth" })}>
           <img src="/assets/arrow-down-svgrepo-com.svg" alt="" />
@@ -337,53 +385,31 @@ function PhotoReview({ booking, picks, onToggle, onNote }) {
   );
 }
 
-const reviewFields = [
-  ["seraye", "Seraye Moments"],
-  ["admin", "Admin"],
-  ["photographer", "Fotografer"],
-  ["website", "Website"],
+const SERVICE_CARDS = [
+  "Bagaimana pengalamanmu memakai jasa Seraye Moments?",
+  "Apakah hasil foto sesuai dengan yang kamu harapkan?",
+  "Apakah proses pemesanan terasa jelas dari awal sampai selesai?",
 ];
 
-function emptyReview() {
-  return Object.fromEntries(reviewFields.map(([key]) => [key, { score: 0, comment: "" }]));
-}
-
 function ReviewPage({ booking }) {
-  const [review, setReview] = useState(() => ({ ...emptyReview(), ...readJson(REVIEW_KEY, {}) }));
+  const [index, setIndex] = useState(0);
+  const [score, setScore] = useState(0);
+  const [comment, setComment] = useState("");
   const [saved, setSaved] = useState(false);
-  const ready = reviewFields.some(([key]) => Number(review[key]?.score) > 0 || String(review[key]?.comment || "").trim());
 
-  function setScore(key, score) {
-    setSaved(false);
-    setReview((current) => ({ ...current, [key]: { score, comment: current[key]?.comment || "" } }));
-  }
-
-  function setComment(key, comment) {
-    setSaved(false);
-    setReview((current) => ({ ...current, [key]: { ...current[key], comment } }));
-  }
+  useEffect(() => {
+    const timer = window.setInterval(() => setIndex((current) => (current + 1) % SERVICE_CARDS.length), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   async function submit(event) {
     event.preventDefault();
-    if (!ready) return;
-    const next = { ...review, photographerName: booking.photographer, bookingId: booking.id };
-    localStorage.setItem(REVIEW_KEY, JSON.stringify(next));
-    const lines = reviewFields
-      .filter(([key]) => review[key]?.comment?.trim())
-      .map(([key, label]) => {
-        const name = key === "photographer" ? `${label} (${booking.photographer})` : label;
-        return `${name}: ${review[key].comment.trim()}`;
-      });
-    if (review.seraye?.score && review.website?.score) {
-      try {
-        await submitFeedback({
-          message: lines.join("\n"),
-          service: review.seraye.score,
-          website: review.website.score,
-        });
-      } catch {
-        // Ulasan akun tetap tersimpan di perangkat ini.
-      }
+    if (!score) return;
+    localStorage.setItem(REVIEW_KEY, JSON.stringify({ bookingId: booking.id, score, comment, card: SERVICE_CARDS[index] }));
+    try {
+      await submitFeedback({ message: comment || SERVICE_CARDS[index], service: score, website: score });
+    } catch {
+      // Nilai tetap tersimpan di perangkat ini.
     }
     setSaved(true);
   }
@@ -392,45 +418,23 @@ function ReviewPage({ booking }) {
     <>
       <header className="account-intro">
         <h1>Ulasan</h1>
-        <p>Beri nilai untuk Seraye Moments, admin, fotografer, dan website.</p>
+        <p>Nilai jasa Seraye Moments. Kartu pertanyaan bergeser sendiri.</p>
       </header>
       <form className="account-card account-review" onSubmit={submit}>
-        {reviewFields.map(([key, label]) => {
-          const score = Number(review[key]?.score) || 0;
-          const title = key === "photographer" ? `${label} — ${booking.photographer}` : label;
-          return (
-            <fieldset key={key}>
-              <legend>{title}</legend>
-              <div className="account-stars" role="radiogroup" aria-label={title}>
-                {[1, 2, 3, 4, 5].map((value) => (
-                  <button
-                    key={value}
-                    type="button"
-                    className={value <= score ? "is-on" : ""}
-                    role="radio"
-                    aria-checked={value === score}
-                    onClick={() => setScore(key, value)}
-                  >
-                    ★
-                  </button>
-                ))}
-              </div>
-              {score > 0 ? (
-                <label>
-                  Komentar
-                  <textarea
-                    value={review[key]?.comment || ""}
-                    onChange={(event) => setComment(key, event.target.value)}
-                    rows={3}
-                    placeholder={`Ceritakan pengalamanmu tentang ${label.toLowerCase()}`}
-                  />
-                </label>
-              ) : null}
-            </fieldset>
-          );
-        })}
-        {saved ? <p className="account-alert is-ready" role="status">Ulasan sudah terkirim. Terima kasih.</p> : null}
-        <button className="btn btn-forest" type="submit" disabled={!ready}>Kirim ulasan</button>
+        <article className="review-slider" aria-live="polite">
+          <p>{SERVICE_CARDS[index]}</p>
+          <div className="account-stars" role="radiogroup" aria-label="Nilai jasa Seraye Moments">
+            {[1, 2, 3, 4, 5].map((value) => (
+              <button key={value} type="button" className={value <= score ? "is-on" : ""} onClick={() => { setScore(value); setSaved(false); }}>★</button>
+            ))}
+          </div>
+        </article>
+        <label>
+          Komentar
+          <textarea value={comment} onChange={(event) => setComment(event.target.value)} rows={3} placeholder="Ceritakan pengalamanmu dengan jasa Seraye Moments" />
+        </label>
+        {saved ? <p className="account-alert is-ready" role="status">Ulasan jasa Seraye sudah terkirim. Terima kasih.</p> : null}
+        <button className="btn btn-forest" type="submit" disabled={!score}>Kirim ulasan</button>
       </form>
     </>
   );
@@ -467,7 +471,6 @@ function AccountSettings({ session, onSession }) {
         {saved ? <p className="account-alert is-ready" role="status">Perubahan nama tersimpan.</p> : null}
         <div className="account-actions">
           <button className="btn btn-forest" type="submit">Simpan</button>
-          <a className="btn btn-line" href="/ganti-sandi">Ganti kata sandi</a>
           <button
             className="btn btn-line"
             type="button"
@@ -487,18 +490,38 @@ function AccountSettings({ session, onSession }) {
 export default function AccountApp() {
   const path = window.location.pathname.replace(/\/$/, "") || "/";
   const [session, setSession] = useState(() => readSession());
-  const [activeId, setActiveId] = useState(readActiveId);
+  const [owned, setOwned] = useState(null);
+  const [loadError, setLoadError] = useState("");
+  const [activeId, setActiveId] = useState("");
   const [picks, setPicks] = useState(() => readJson(PICKS_KEY, {}));
   const [dpAsked, setDpAsked] = useState(() => readJson(DP_KEY, {}));
 
   useEffect(() => {
     if (!session) window.location.replace("/masuk");
     else if (session.role === "photographer") window.location.replace("/fotografer");
+    else if (!session.bookingId || !session.gate) window.location.replace("/masuk");
+  }, [session]);
+
+  useEffect(() => {
+    if (!session || session.role !== "client" || !session.bookingId || !session.gate) return undefined;
+    let ignore = false;
+    loadMyBooking(session)
+      .then((data) => {
+        if (ignore) return;
+        setOwned(toView(data.booking, Number(data.stage) || 1));
+        setActiveId(data.booking.id);
+      })
+      .catch((reason) => {
+        if (!ignore) setLoadError(reason.message);
+      });
+    return () => {
+      ignore = true;
+    };
   }, [session]);
 
   if (!session) return null;
 
-  const bookings = clientBookings.filter((item) => historyOpen(item));
+  const bookings = owned && historyOpen(owned) ? [owned] : [];
   const booking = bookings.find((item) => item.id === activeId) || bookings[0];
   const bookingPicks = booking ? picks[booking.id] || {} : {};
   const pickCount = Object.keys(bookingPicks).length;
@@ -513,10 +536,23 @@ export default function AccountApp() {
       const group = { ...(current[bookingId] || {}) };
       if (group[photoId] !== undefined) delete group[photoId];
       else {
-        const bookingItem = clientBookings.find((item) => item.id === bookingId);
+        const bookingItem = bookings.find((item) => item.id === bookingId) || owned;
         if (Object.keys(group).length >= editLimit(bookingItem)) return current;
         group[photoId] = note;
       }
+      const next = { ...current, [bookingId]: group };
+      localStorage.setItem(PICKS_KEY, JSON.stringify(next));
+      return next;
+    });
+  }
+
+  function selectMany(bookingId, photoIds) {
+    setPicks((current) => {
+      const bookingItem = bookings.find((item) => item.id === bookingId) || owned;
+      const group = {};
+      photoIds.slice(0, editLimit(bookingItem)).forEach((photoId) => {
+        group[photoId] = current[bookingId]?.[photoId] || "";
+      });
       const next = { ...current, [bookingId]: group };
       localStorage.setItem(PICKS_KEY, JSON.stringify(next));
       return next;
@@ -559,10 +595,11 @@ export default function AccountApp() {
         {path === "/akun" || path === "/akun/kelola" || !booking ? null : (
           <BookingSwitch bookings={bookings} activeId={booking.id} onChange={chooseBooking} />
         )}
+        {loadError ? <p className="account-alert is-alert" role="status">{loadError}</p> : null}
         {!booking ? (
-          <p className="account-alert is-alert" role="status">Riwayat pembelian sudah lewat 3 minggu setelah Final G-Drive, jadi tidak bisa diakses lagi.</p>
+          <p className="account-alert is-alert" role="status">{owned ? "Riwayat pembelian sudah lewat 3 minggu setelah Final G-Drive, jadi tidak bisa diakses lagi." : "Membuka booking milikmu."}</p>
         ) : path === "/akun/foto" ? (
-          <PhotoReview booking={booking} picks={bookingPicks} onToggle={togglePick} onNote={updateNote} />
+          <PhotoReview booking={booking} picks={bookingPicks} onToggle={togglePick} onNote={updateNote} onSelectMany={selectMany} />
         ) : path === "/akun/ulasan" ? (
           <ReviewPage booking={booking} />
         ) : path === "/akun/kelola" ? (

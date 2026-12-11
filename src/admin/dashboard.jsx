@@ -106,6 +106,22 @@ export function DashboardPage({
           <span>Total pemotretan selesai</span>
           <i><Icon name="camera" /></i>
         </article>
+        <article>
+          <p>Total booking bulan ini</p>
+          <strong>{schedule.bookings.filter((booking) => String(booking.createdAt || booking.date || "").startsWith(month)).length}</strong>
+          <span>Histori pengerjaan {monthLabel}</span>
+          <i><Icon name="calendar" /></i>
+        </article>
+      </section>
+      <section className="v2-card month-totals">
+        <h2>Histori booking per bulan</h2>
+        {[...schedule.bookings.reduce((map, booking) => {
+          const key = String(booking.createdAt || booking.date || "").slice(0, 7);
+          if (/^\d{4}-\d{2}$/.test(key)) map.set(key, (map.get(key) || 0) + 1);
+          return map;
+        }, new Map()).entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([key, count]) => (
+          <p key={key}><strong>{count}</strong> booking · {key}</p>
+        ))}
       </section>
 
       <section className="v2-card v2-calendar">
