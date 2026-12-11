@@ -12,6 +12,8 @@ import {
 import { createClientBooking, loadAvailability } from "./api";
 import { MUA_DP, packages as sourcePackages, PHOTO_ADDON, STANDARD_DP, terms } from "./data";
 import { readCatalog, readCatalogPackages, readFaq, readNews, readPortfolio } from "./admin/store";
+import { fileToProof, savePaymentProof } from "./paymentProofs";
+import { publishedTestimonials, submitTestimonial } from "./testimonials";
 import { addMinutes, normalizeTime, packageMinutes, slotStatus } from "./schedule";
 import { SERAYE_WHATSAPP } from "./config";
 import { readSession } from "./session";
@@ -87,7 +89,7 @@ function PackageCard({ item, active, onSelect, onBook, quiet = false, priceLabel
   );
 }
 
-function Hero({ onPortfolio, onPricelist }) {
+function Hero({ onCatalog, onPricelist }) {
   const [index, setIndex] = useState(0);
   const [sliding, setSliding] = useState(true);
   const slides = [...heroSlides, heroSlides[0]];
@@ -161,7 +163,7 @@ function Hero({ onPortfolio, onPricelist }) {
           <p className="hero-lead">Abadikan setiap momen terbaikmu dengan cara yang terbaik</p>
           <p className="hero-cta"><strong>Karena setiap momen patut dirayakan</strong></p>
           <div className="hero-actions">
-            <button className="btn btn-forest" type="button" onClick={onPortfolio}>
+            <button className="btn btn-forest" type="button" onClick={onCatalog}>
               Lihat katalog
             </button>
             <button className="btn btn-pricelist" type="button" onClick={onPricelist}>
@@ -189,70 +191,28 @@ function Hero({ onPortfolio, onPricelist }) {
   );
 }
 
-function NewsRail({ posts, onOpen }) {
-  const scrollerRef = useRef(null);
-  const [edges, setEdges] = useState({ start: true, end: true });
-
-  function updateEdges() {
-    const scroller = scrollerRef.current;
-    if (!scroller) return;
-    const max = scroller.scrollWidth - scroller.clientWidth;
-    setEdges({
-      start: scroller.scrollLeft <= 2,
-      end: max <= 2 || scroller.scrollLeft >= max - 2,
-    });
-  }
-
-  useEffect(() => {
-    updateEdges();
-    const scroller = scrollerRef.current;
-    if (!scroller) return undefined;
-    scroller.addEventListener("scroll", updateEdges, { passive: true });
-    window.addEventListener("resize", updateEdges);
-    return () => {
-      scroller.removeEventListener("scroll", updateEdges);
-      window.removeEventListener("resize", updateEdges);
-    };
-  }, [posts.length]);
-
-  function slide(direction) {
-    const scroller = scrollerRef.current;
-    if (!scroller) return;
-    const card = scroller.querySelector(".news-card");
-    const gap = parseFloat(window.getComputedStyle(scroller).columnGap) || 18;
-    const amount = (card?.getBoundingClientRect().width || scroller.clientWidth) + gap;
-    scroller.scrollBy({ left: direction * amount, behavior: "smooth" });
-  }
-
+function NewsGrid({ posts, onOpen }) {
   return (
-    <section className="news" id="berita" aria-roledescription="carousel" aria-label="Berita dan Tips Wisuda">
+    <section className="news" id="berita" aria-label="Berita dan Tips Wisuda">
       <div className="news-head">
-        <h2>Berita &amp; Tips Wisuda</h2>
-        <p>Inspirasi pose, panduan persiapan, dan cerita di balik layar sesi wisuda.</p>
-      </div>
-      <div className="news-rail">
-        <div className="news-scroller" ref={scrollerRef}>
-          {posts.map((post) => (
-            <article key={post.id} className="news-card">
-              <button type="button" onClick={() => onOpen(post)}>
-                <img src={post.image} alt="" width="720" height="576" loading="lazy" decoding="async" />
-                <h3>{post.title}</h3>
-                <span className="news-read">
-                  Baca Artikel
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="M5 12h14M13 6l6 6-6 6" />
-                  </svg>
-                </span>
-              </button>
-            </article>
-          ))}
+        <div>
+          <h2>Berita &amp; Tips Wisuda</h2>
+          <p>Inspirasi pose, panduan persiapan, dan cerita di balik layar sesi wisuda.</p>
         </div>
-        <button className="news-nav news-nav-prev" type="button" aria-label="Berita sebelumnya" onClick={() => slide(-1)} disabled={edges.start}>
-          <img src="/assets/arrow-down-svgrepo-com.svg" alt="" />
+        <button className="news-more" type="button" onClick={() => posts[0] && onOpen(posts[0])}>
+          Selengkapnya →
         </button>
-        <button className="news-nav news-nav-next" type="button" aria-label="Berita berikutnya" onClick={() => slide(1)} disabled={edges.end}>
-          <img src="/assets/arrow-down-svgrepo-com.svg" alt="" />
-        </button>
+      </div>
+      <div className="news-grid">
+        {posts.map((post) => (
+          <article key={post.id} className="news-card">
+            <button type="button" onClick={() => onOpen(post)}>
+              <img src={post.image} alt="" width="720" height="576" loading="lazy" decoding="async" />
+              <h3>{post.title}</h3>
+              <span className="news-read">Baca artikel →</span>
+            </button>
+          </article>
+        ))}
       </div>
     </section>
   );
@@ -284,6 +244,14 @@ export default function App() {
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [panning, setPanning] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [agreed, setAgreed] = useState(false);
+  const [proof, setProof] = useState(null);
+  const [proofError, setProofError] = useState("");
+  const [amountCopied, setAmountCopied] = useState(false);
+  const [stories, setStories] = useState(() => publishedTestimonials());
+  const [storyName, setStoryName] = useState("");
+  const [storyMessage, setStoryMessage] = useState("");
+  const [storyNote, setStoryNote] = useState("");
   const [saving, setSaving] = useState(false);
   const [schedule, setSchedule] = useState({ bookings: [], blocks: [] });
   const [scheduleReady, setScheduleReady] = useState(false);
@@ -337,6 +305,8 @@ export default function App() {
   }, [date, earliestDate, hairStyle, makeupDate, makeupMin, makeupTime, muaAddress, muaMap, name, needsMuaFields, startTime, whatsapp]);
 
   const ready = missing.length === 0;
+  const proofReady = Boolean(proof?.src);
+  const canSubmitBooking = ready && agreed && proofReady;
   const invalid = (key) => attempted && missing.some((item) => item.key === key);
   const bookingId = ready
     ? buildBookingId({ date, startTime, code: selected.code })
@@ -373,7 +343,7 @@ export default function App() {
         capacity: schedule.capacity,
       })
     : { ok: true, message: "" };
-  const canBook = ready && slot.ok && scheduleReady && !saving;
+  const canBook = canSubmitBooking && slot.ok && scheduleReady && !saving;
   const consultHref = buildWhatsAppUrl(
     "Halo Min, saya ingin konsultasi ketersediaan slot Seraye Moments.",
   );
@@ -601,7 +571,9 @@ export default function App() {
         muaMap: needsMuaFields ? muaMap : "",
         totalPrice,
         bookingFee,
+        paymentProofName: proof?.name || "",
       });
+      if (proof?.src) savePaymentProof(bookingId, proof);
       const data = await loadAvailability();
       setSchedule(data);
       return true;
@@ -670,9 +642,26 @@ export default function App() {
 
       <main>
         <Hero
-          onPortfolio={() => scrollToId("portofolio")}
+          onCatalog={() => scrollToId("paket")}
           onPricelist={() => scrollToId("paket")}
         />
+        <section className="portfolio is-open" id="portofolio">
+          {(portfolioBoards.length ? portfolioBoards : [{ id: "wisuda", title: "Hasil Foto Wisuda", photos: [] }]).map((group) => (
+            <div key={group.id}>
+              <div className="section-head">
+                <h2>{group.id === "wisuda" ? "Hasil Foto Wisuda" : group.title}</h2>
+              </div>
+              <div className="folio-masonry">
+                {group.photos.map((photo) => (
+                  <button type="button" key={photo.id || photo.src} onClick={() => openLightbox({ ...photo, src: photo.full || photo.src })}>
+                    <img src={photo.src} alt={photo.alt || group.title} width={photo.width} height={photo.height} loading="lazy" decoding="async" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          ))}
+        </section>
+
         <section className="catalog" id="paket">
           {catalogBoards.map((category) => (
             <div className="catalog-block" key={category.id}>
@@ -953,6 +942,72 @@ export default function App() {
                 </ul>
               </div>
 
+              <div className="pay-guide">
+                <p>Tata cara pembayaran</p>
+                <ol>
+                  <li>Copy nominal pembayaran di bawah ini.</li>
+                  <li>Scan QRIS di bawah ini (bisa ke semua bank atau e-wallet). Pastikan tujuan a/n Seraye Moments.</li>
+                  <li>Setelah pembayaran berhasil, unggah bukti di bagian Upload Bukti Pembayaran.</li>
+                  <li>Setelah membayar, kamu menyetujui semua persyaratan dan ketentuan yang berlaku di Seraye Moments.</li>
+                  <li>Setelah berhasil, website mengarahkan ke WhatsApp admin Seraye. Mohon teruskan chat untuk mengonfirmasi booking.</li>
+                </ol>
+                <div className="pay-amount">
+                  <span>Nominal DP</span>
+                  <strong>{rupiah(bookingFee)}</strong>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      try {
+                        await navigator.clipboard.writeText(String(bookingFee));
+                        setAmountCopied(true);
+                      } catch {
+                        setAmountCopied(false);
+                      }
+                    }}
+                  >
+                    {amountCopied ? "Nominal tersalin" : "Salin nominal"}
+                  </button>
+                </div>
+                <img
+                  className="pay-qris"
+                  src="/assets/qris.png"
+                  alt="QRIS Seraye Moments"
+                  onError={(event) => {
+                    event.currentTarget.replaceWith(Object.assign(document.createElement("p"), {
+                      className: "hint",
+                      textContent: "QRIS belum dipasang. Letakkan gambar di public/assets/qris.png.",
+                    }));
+                  }}
+                />
+                <label className="pay-upload">
+                  Upload Bukti Pembayaran
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={async (event) => {
+                      const file = event.target.files?.[0];
+                      setProofError("");
+                      if (!file) return;
+                      try {
+                        setProof(await fileToProof(file));
+                      } catch (reason) {
+                        setProof(null);
+                        setProofError(reason.message);
+                      }
+                    }}
+                  />
+                </label>
+                {proof ? <p className="pay-proof-name">Bukti terpilih: {proof.name}</p> : null}
+                {proof?.src ? <img className="pay-proof" src={proof.src} alt="Pratinjau bukti pembayaran" /> : null}
+                {proofError ? <p className="field-error">{proofError}</p> : null}
+                <p className="pay-thanks">Kami ucapkan terima kasih telah memilih kami.</p>
+              </div>
+
+              <label className={attempted && !agreed ? "terms-check is-invalid" : "terms-check"}>
+                <input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} required />
+                Saya telah menyetujui persyaratan dan ketentuan berlaku dari Seraye Moments
+              </label>
+
               {canBook ? (
                 <button id="wa-link" className="btn btn-block" type="button" onClick={continueWhatsApp}>
                   Lanjutkan Booking via WhatsApp
@@ -980,13 +1035,15 @@ export default function App() {
                 </div>
               ) : null}
 
-              {attempted && !ready ? (
+              {attempted && !canSubmitBooking ? (
                 <div className="missing">
                   <p>Mohon lengkapi bagian berikut:</p>
                   <ul>
                     {missing.map((item) => (
                       <li key={item.key}>{item.label}</li>
                     ))}
+                    {!proofReady ? <li>Upload bukti pembayaran</li> : null}
+                    {!agreed ? <li>Persetujuan syarat dan ketentuan</li> : null}
                   </ul>
                 </div>
               ) : null}
@@ -1006,34 +1063,48 @@ export default function App() {
           </div>
         </section>
 
-        <NewsRail posts={newsPosts} onOpen={setNewsOpen} />
+        <NewsGrid posts={newsPosts} onOpen={setNewsOpen} />
 
-        <section className="portfolio" id="portofolio">
+        <section className="stories" id="testimoni">
           <div className="section-head">
-            <h2>Portofolio</h2>
+            <h2>Testimoni</h2>
           </div>
-          {portfolioBoards.map((group, index) => (
-            <details key={group.id} className="folio-drop" open={index === 0 || undefined}>
-              <summary>
-                {group.title}
-                <img src="/assets/arrow-down-svgrepo-com.svg" alt="" />
-              </summary>
-              <div className="folio-masonry">
-                {group.photos.map((photo) => (
-                  <button type="button" key={photo.src} onClick={() => openLightbox({ ...photo, src: photo.full || photo.src })}>
-                    <img
-                      src={photo.src}
-                      alt={photo.alt}
-                      width={photo.width}
-                      height={photo.height}
-                      loading="lazy"
-                      decoding="async"
-                    />
-                  </button>
-                ))}
-              </div>
-            </details>
-          ))}
+          <div className="story-grid">
+            {stories.length === 0 ? <p>Testimoni yang disetujui admin akan tampil di sini.</p> : null}
+            {stories.map((item) => (
+              <article key={item.id}>
+                <strong>{item.name}</strong>
+                <span>{"★".repeat(item.rating)}{"☆".repeat(5 - item.rating)}</span>
+                <p>{item.message}</p>
+              </article>
+            ))}
+          </div>
+          <form
+            className="story-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              try {
+                submitTestimonial({ name: storyName, message: storyMessage, rating: 5 });
+                setStoryName("");
+                setStoryMessage("");
+                setStoryNote("Testimoni terkirim. Testimoni tayang setelah admin menampilkannya.");
+              } catch (reason) {
+                setStoryNote(reason.message);
+              }
+            }}
+          >
+            <h3>Tulis testimoni</h3>
+            <label>
+              Nama
+              <input value={storyName} onChange={(event) => setStoryName(event.target.value)} required />
+            </label>
+            <label>
+              Testimoni
+              <textarea value={storyMessage} onChange={(event) => setStoryMessage(event.target.value)} rows={3} required />
+            </label>
+            <button className="btn btn-forest" type="submit">Kirim testimoni</button>
+            {storyNote ? <p>{storyNote}</p> : null}
+          </form>
         </section>
 
         <section className="faq" id="faq">
@@ -1094,6 +1165,16 @@ export default function App() {
           </div>
         </section>
       </main>
+
+      <footer className="site-footer">
+        <div className="footer-inner">
+          <span className="footer-brand">Seraye Moments</span>
+          <span className="footer-sep" aria-hidden="true">
+            |
+          </span>
+          <span className="footer-tagline">Abadikan Momen Berhargamu</span>
+        </div>
+      </footer>
 
       {newsOpen ? (
         <div className="popup news-overlay" role="dialog" aria-modal="true" aria-label={newsOpen.title} onClick={() => setNewsOpen(null)}>

@@ -16,6 +16,7 @@ import {
   setAdminToken,
 } from "./api";
 import { readFeedback } from "./feedback";
+import { deleteTestimonial, readTestimonials, saveTestimonial } from "./testimonials";
 import { normalizePhotographers } from "./schedule";
 import { BookingsPage } from "./admin/bookings";
 import { CatalogPage, CurationPage, FaqPage, NewsPage, PortfolioPage, UsersPage } from "./admin/content";
@@ -34,9 +35,59 @@ const NAV = [
   ["faq", "Kelola FAQ", "help"],
   ["curation", "Kurasi & Revisi Klien", "check"],
   ["news", "Kelola Berita / Artikel", "news"],
+  ["testimonials", "Testimoni", "star"],
 ];
 
 const TITLES = Object.fromEntries(NAV);
+
+function TestimonialsPage() {
+  const [items, setItems] = useState(() => readTestimonials());
+  const [draft, setDraft] = useState({ name: "", message: "" });
+
+  function refresh(next) {
+    setItems(next || readTestimonials());
+  }
+
+  return (
+    <section className="v2-stack">
+      <header className="v2-page-intro">
+        <p>Testimoni dari klien masuk sebagai menunggu. Tekan Tayangkan supaya muncul di beranda.</p>
+      </header>
+      <form
+        className="v2-card"
+        onSubmit={(event) => {
+          event.preventDefault();
+          refresh(saveTestimonial({ ...draft, rating: 5, status: "published" }));
+          setDraft({ name: "", message: "" });
+        }}
+      >
+        <label>
+          Nama
+          <input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} required />
+        </label>
+        <label>
+          Testimoni
+          <textarea value={draft.message} onChange={(event) => setDraft({ ...draft, message: event.target.value })} rows={3} required />
+        </label>
+        <button className="v2-btn v2-btn-forest" type="submit">Tambah dan tayangkan</button>
+      </form>
+      {items.length === 0 ? <p className="v2-empty">Belum ada testimoni.</p> : null}
+      {items.map((item) => (
+        <article className="v2-card" key={item.id}>
+          <strong>{item.name}</strong>
+          <p>{item.status === "published" ? "Tayang" : "Menunggu"}</p>
+          <p>{item.message}</p>
+          <div className="v2-card-actions">
+            <button type="button" className="v2-btn v2-btn-line" onClick={() => refresh(saveTestimonial({ ...item, status: item.status === "published" ? "pending" : "published" }))}>
+              {item.status === "published" ? "Sembunyikan" : "Tayangkan"}
+            </button>
+            <button type="button" className="v2-btn v2-btn-line" onClick={() => refresh(deleteTestimonial(item.id))}>Hapus</button>
+          </div>
+        </article>
+      ))}
+    </section>
+  );
+}
 
 function Login({ onSuccess }) {
   const [password, setPassword] = useState("");
@@ -251,6 +302,7 @@ export default function AdminApp() {
         {page === "faq" ? <FaqPage /> : null}
         {page === "curation" ? <CurationPage schedule={schedule} /> : null}
         {page === "news" ? <NewsPage /> : null}
+        {page === "testimonials" ? <TestimonialsPage /> : null}
       </main>
     </div>
   );

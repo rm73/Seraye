@@ -77,7 +77,10 @@ export function BookingsPage({ schedule, onSave, onDelete, onSaveMock, onDeleteM
 
       {visibleDates.length === 0 ? <p className="v2-empty">Tidak ada booking pada filter ini.</p> : null}
       {visibleDates.map((date) => {
-        const dayBookings = schedule.bookings.filter((booking) => booking.date === date && matches(booking));
+        const dayBookings = schedule.bookings
+          .filter((booking) => booking.date === date && matches(booking))
+          .sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+        const duplicateFlags = duplicateFlagsFor(dayBookings);
         const dayMocks = schedule.mocks.filter((mock) => mock.date === date && matches(mock));
         if (!dayBookings.length && !dayMocks.length && (query || packageFilter)) return null;
         return (
@@ -92,6 +95,7 @@ export function BookingsPage({ schedule, onSave, onDelete, onSaveMock, onDeleteM
                 booking={booking}
                 photographers={schedule.photographers}
                 bookings={schedule.bookings}
+                duplicateFlag={duplicateFlags.get(booking.id) || ""}
                 onEdit={() => openBooking(booking)}
                 onDelete={() => setPendingDelete({ kind: "booking", item: booking })}
                 onAssign={onAssign}
@@ -209,11 +213,30 @@ function Field({ label, value, wide = false }) {
   );
 }
 
-function BookingCard({ booking, photographers, bookings, onEdit, onDelete, onAssign, onPayment }) {
+function duplicateFlagsFor(items) {
+  const groups = new Map();
+  items.forEach((booking) => {
+    const key = `${String(booking.whatsapp || "").replace(/\D/g, "")}|${booking.date}|${booking.startTime}|${booking.packageId}`;
+    groups.set(key, [...(groups.get(key) || []), booking]);
+  });
+  const flags = new Map();
+  groups.forEach((list) => {
+    if (list.length < 2) return;
+    const sorted = [...list].sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+    sorted.forEach((item, index) => flags.set(item.id, index === 0 ? "latest" : "older"));
+  });
+  return flags;
+}
+
+function BookingCard({ booking, photographers, bookings, duplicateFlag = "", onEdit, onDelete, onAssign, onPayment }) {
   const taken = takenPhotographers(bookings, booking.date, booking.startTime, booking.endTime, booking.id);
+  const photographer = photographers.find((item) => item.id === booking.photographer);
   const mua = booking.packageId === "sempurna" || booking.includeMua ? booking : null;
+  const mapHref = booking.muaMap || (booking.location ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(booking.location)}` : "");
   return (
     <article className="v2-booking">
+      {duplicateFlag === "latest" ? <p className="admin-dup is-latest">Data terbaru — duplikat lain bisa dihapus manual</p> : null}
+      {duplicateFlag === "older" ? <p className="admin-dup">Duplikat lebih lama</p> : null}
       <div className="v2-sheet">
         <Field label="ID Booking" value={booking.id} />
         <Field label="Nama" value={booking.name} />
@@ -224,6 +247,15 @@ function BookingCard({ booking, photographers, bookings, onEdit, onDelete, onAss
         <Field label="Catatan" value={booking.notes?.trim() || "—"} />
         <Field label="Jam mulai" value={booking.startTime} />
         <Field label="Tanggal" value={formatLong(booking.date)} />
+        <div className="v2-mua">
+          <strong>Info fotografer</strong>
+          <p>Fotografer: {photographer?.name || "Belum ditugaskan"}</p>
+          <p>WhatsApp: {photographer?.phone || "—"}</p>
+          <p>Tanggal: {formatLong(booking.date)}</p>
+          <p>Jam: {booking.startTime ? `${booking.startTime}${booking.endTime ? `–${booking.endTime}` : ""}` : "—"}</p>
+          <p>Lokasi: {booking.location || "—"}</p>
+          <p>Google Maps: {mapHref ? <a href={mapHref} target="_blank" rel="noreferrer">Buka peta</a> : "—"}</p>
+        </div>
         {mua ? (
           <div className="v2-mua">
             <strong>Detail MUA</strong>
