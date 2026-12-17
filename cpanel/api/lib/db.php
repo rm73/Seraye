@@ -240,7 +240,7 @@ function read_state(PDO $pdo) {
     foreach ($pdo->query('SELECT * FROM accounts ORDER BY name ASC, id ASC')->fetchAll() as $row) {
         $accounts[] = account_from_row($row);
     }
-    return [
+    $state = [
         'bookings' => $bookings,
         'blocks' => $blocks,
         'feedback' => $feedback,
@@ -248,6 +248,70 @@ function read_state(PDO $pdo) {
         'mocks' => $mocks,
         'accounts' => $accounts,
     ];
+    return ensure_seraye_photographer_account($pdo, $state);
+}
+
+function account_phone_key($value) {
+    $digits = preg_replace('/\D/', '', (string) $value);
+    if (strpos($digits, '62') === 0) return $digits;
+    if (strpos($digits, '0') === 0) return '62' . substr($digits, 1);
+    return $digits === '' ? '' : '62' . $digits;
+}
+
+function ensure_seraye_photographer_account(PDO $pdo, array $state) {
+    $demoKey = account_phone_key('08123456789');
+    foreach ($state['accounts'] as $item) {
+        if (account_phone_key($item['phone']) === $demoKey) return $state;
+    }
+
+    $photographer = [
+        'id' => 'S',
+        'name' => 'seraye-fotographer',
+        'phone' => '08123456789',
+        'notes' => 'Akun demo fotografer Seraye',
+    ];
+    $account = [
+        'id' => 'acc-seraye-fotographer',
+        'name' => 'seraye-fotographer',
+        'role' => 'photographer',
+        'phone' => '08123456789',
+        'password' => 'foto-foto',
+        'lastLoginAt' => '',
+        'online' => false,
+        'locked' => false,
+        'photographerId' => 'S',
+    ];
+
+    $hasPhotographer = false;
+    foreach ($state['photographers'] as $item) {
+        if ($item['id'] === 'S') $hasPhotographer = true;
+    }
+    if (!$hasPhotographer) {
+        $sort = count($state['photographers']);
+        $stmt = $pdo->prepare('INSERT INTO photographers (id, name, phone, notes, sort_order) VALUES (?, ?, ?, ?, ?)');
+        $stmt->execute([$photographer['id'], $photographer['name'], $photographer['phone'], $photographer['notes'], $sort]);
+        $state['photographers'][] = $photographer;
+    } else {
+        $stmt = $pdo->prepare('UPDATE photographers SET name = ?, phone = ?, notes = ? WHERE id = ?');
+        $stmt->execute([$photographer['name'], $photographer['phone'], $photographer['notes'], 'S']);
+        foreach ($state['photographers'] as $index => $item) {
+            if ($item['id'] === 'S') $state['photographers'][$index] = $photographer;
+        }
+    }
+
+    $stmt = $pdo->prepare('INSERT INTO accounts (id, name, role, phone, password, last_login_at, locked, photographer_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+    $stmt->execute([
+        $account['id'],
+        $account['name'],
+        $account['role'],
+        $account['phone'],
+        $account['password'],
+        '',
+        0,
+        $account['photographerId'],
+    ]);
+    $state['accounts'][] = $account;
+    return $state;
 }
 
 function account_from_row(array $row) {

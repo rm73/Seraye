@@ -14,6 +14,21 @@ import {
 
 const STORAGE_KEY = "seraye-local-schedule";
 
+const SERAYE_DEMO_PHOTOGRAPHER = {
+  id: "S",
+  name: "seraye-fotographer",
+  phone: "08123456789",
+  notes: "Akun demo fotografer Seraye",
+};
+
+function withSerayePhotographer(photographers) {
+  const list = normalizePhotographers(photographers);
+  if (list.some((item) => item.id === SERAYE_DEMO_PHOTOGRAPHER.id)) {
+    return list.map((item) => (item.id === SERAYE_DEMO_PHOTOGRAPHER.id ? { ...item, ...SERAYE_DEMO_PHOTOGRAPHER } : item));
+  }
+  return list.concat(SERAYE_DEMO_PHOTOGRAPHER);
+}
+
 function shiftDate(days) {
   const date = new Date();
   date.setHours(12, 0, 0, 0);
@@ -190,7 +205,10 @@ export function readState() {
 }
 
 function writeState(state) {
-  const next = normalizeState(state);
+  const next = normalizeState({
+    ...state,
+    photographers: withSerayePhotographer(state.photographers),
+  });
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   return next;
 }

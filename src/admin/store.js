@@ -51,14 +51,36 @@ function seedAdmin() {
   };
 }
 
+function seedSerayePhotographer() {
+  return {
+    id: "acc-seraye-fotographer",
+    name: "seraye-fotographer",
+    role: "photographer",
+    phone: "08123456789",
+    password: "foto-foto",
+    lastLoginAt: "",
+    online: false,
+    locked: false,
+    photographerId: "S",
+  };
+}
+
+function withSerayePhotographer(accounts) {
+  const key = phoneDigits(seedSerayePhotographer().phone);
+  if (accounts.some((item) => phoneDigits(item.phone) === key)) return accounts;
+  return accounts.concat(seedSerayePhotographer());
+}
+
 export function readAccounts() {
   const data = readRaw();
   if (!Array.isArray(data.accounts)) {
-    const accounts = [seedAdmin()];
+    const accounts = withSerayePhotographer([seedAdmin()]);
     writeRaw({ accounts });
     return accounts;
   }
-  return data.accounts;
+  const next = withSerayePhotographer(data.accounts);
+  if (next.length !== data.accounts.length) writeRaw({ accounts: next });
+  return next;
 }
 
 export function saveAccounts(accounts) {

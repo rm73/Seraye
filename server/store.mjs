@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_PHOTOGRAPHERS, normalizePhotographers } from "../src/schedule.js";
+import { mergeSerayePhotographerAccount } from "./defaultPhotographer.mjs";
 
 const emptyState = () => ({
   bookings: [],
@@ -93,10 +94,24 @@ export function storageInfo() {
   return { storage: "file", persistent: true };
 }
 
-export async function readState() {
+async function loadState() {
   if (redisCredentials()) return readKv();
   if (process.env.VERCEL) return emptyState();
   return readFileState();
+}
+
+function canPersist() {
+  if (redisCredentials()) return true;
+  if (process.env.VERCEL) return false;
+  return true;
+}
+
+export async function readState() {
+  const state = await loadState();
+  const merged = mergeSerayePhotographerAccount(state);
+  if (merged === state) return state;
+  if (canPersist()) await writeState(merged);
+  return merged;
 }
 
 export async function writeState(state) {
