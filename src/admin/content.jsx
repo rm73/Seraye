@@ -1,5 +1,10 @@
 import { useRef, useState } from "react";
 import { rupiah } from "../booking";
+import {
+  extraPointLines,
+  mergePackagePoints,
+  parsePackageSpec,
+} from "../packageSpec";
 import { isPhone, phoneDigits } from "../session";
 import {
   readAccounts,
@@ -20,6 +25,8 @@ import {
   STAGES,
   uid,
 } from "./store";
+import { drivePhotoSrc, drivePhotos } from "../accountData";
+import { workflowEntry } from "../orderFlow";
 import { ConfirmDialog, formatLong, groupDigits, Icon, Modal, Pager, relativeTime } from "./ui";
 
 function useList(read, save) {
@@ -169,11 +176,28 @@ const emptyPackage = (categoryId) => ({
   name: "",
   price: "",
   compareAt: "",
-  points: "",
+  graduates: 1,
+  sessionMinutes: 60,
+  editedPhotos: 25,
+  extraPoints: "",
   image: "",
   imageName: "",
   active: true,
 });
+
+function openPackageDraft(item, categoryId) {
+  const spec = parsePackageSpec(item);
+  return {
+    ...item,
+    categoryId,
+    price: groupDigits(item.price),
+    compareAt: groupDigits(item.compareAt),
+    graduates: spec.graduates,
+    sessionMinutes: spec.sessionMinutes,
+    editedPhotos: spec.editedPhotos,
+    extraPoints: extraPointLines(item.points).join("\n"),
+  };
+}
 
 export function CatalogPage() {
   const [catalog, setCatalog] = useList(readCatalog, saveCatalog);
@@ -187,20 +211,29 @@ export function CatalogPage() {
   }
 
   async function savePackage() {
-    if (!draft.name.trim() || !digits(draft.price) || !draft.points.trim()) {
-      setError("Nama, harga promo, dan deskripsi wajib diisi.");
+    const spec = {
+      graduates: Math.max(1, Number(draft.graduates) || 1),
+      sessionMinutes: Math.max(15, Number(draft.sessionMinutes) || 60),
+      editedPhotos: Math.max(1, Number(draft.editedPhotos) || 1),
+    };
+    if (!draft.name.trim() || !digits(draft.price)) {
+      setError("Nama dan harga promo wajib diisi.");
       return;
     }
+    const points = mergePackagePoints(spec, String(draft.extraPoints || "").split("\n"));
     const record = {
       id: draft.id || uid("paket"),
       name: draft.name.trim(),
       price: digits(draft.price),
       compareAt: digits(draft.compareAt) || digits(draft.price),
-      points: draft.points.split("\n").map((line) => line.trim()).filter(Boolean),
+      points,
+      graduates: spec.graduates,
+      sessionMinutes: spec.sessionMinutes,
+      editedPhotos: spec.editedPhotos,
       image: draft.image,
       imageName: draft.imageName,
       active: draft.active !== false,
-      includesMua: /mua/i.test(draft.points),
+      includesMua: /mua/i.test(points.join("\n")),
     };
     updateCategory(draft.categoryId, (category) => ({
       ...category,
@@ -245,7 +278,7 @@ export function CatalogPage() {
                   <b>{rupiah(item.price)} <s>{item.compareAt ? rupiah(item.compareAt) : ""}</s></b>
                   <ul>{(item.points || []).slice(0, 4).map((point) => <li key={point}>{point}</li>)}</ul>
                   <div>
-                    <button type="button" className="v2-btn v2-btn-line" onClick={() => { setError(""); setDraft({ ...item, categoryId: category.id, price: groupDigits(item.price), compareAt: groupDigits(item.compareAt), points: (item.points || []).join("\n") }); }}>Edit Paket</button>
+                    <button type="button" className="v2-btn v2-btn-line" onClick={() => { setError(""); setDraft(openPackageDraft(item, category.id)); }}>Edit Paket</button>
                     <button type="button" className="v2-icon-btn" aria-label={`Hapus ${item.name}`} onClick={() => setPending({ kind: "package", category, item })}><Icon name="trash" /></button>
                   </div>
                 </div>
@@ -261,6 +294,7 @@ export function CatalogPage() {
       {draft ? (
         <Modal
           title={draft.id ? "Edit Paket" : "Tambah Paket"}
+          tone="is-package-modal"
           onClose={() => setDraft(null)}
           footer={
             <>
@@ -269,36 +303,78 @@ export function CatalogPage() {
             </>
           }
         >
-          <div className="v2-form-grid is-one">
-            <label>
-              Kategori Katalog
-              <input value={catalog.find((item) => item.id === draft.categoryId)?.name || ""} readOnly />
-            </label>
-            <label>Nama Paket *<input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
-            <div className="v2-form-grid">
-              <label>Harga Normal (Rp)<input value={draft.compareAt} onChange={(event) => setDraft({ ...draft, compareAt: groupDigits(event.target.value) })} /></label>
-              <label>Harga Promo Aktif (Rp) *<input value={draft.price} onChange={(event) => setDraft({ ...draft, price: groupDigits(event.target.value) })} /></label>
-            </div>
-            <label>Deskripsi Paket (pisahkan dengan baris baru) *<textarea rows={6} value={draft.points} onChange={(event) => setDraft({ ...draft, points: event.target.value })} /></label>
-            <label className="v2-file">
-              Foto Cover Paket *
-              <span>
-                {draft.image ? <img src={draft.image} alt="" /> : <Icon name="image" />}
-                <em>{draft.imageName || "Pilih foto cover"}<small>Format JPG, PNG, WebP. Maks 3MB.</small></em>
-                <b>{draft.image ? "Ganti Foto" : "Pilih"}</b>
-              </span>
-              <input type="file" accept="image/jpeg,image/png,image/webp" onChange={async (event) => {
-                try {
-                  const file = await readImageFile(event.target.files?.[0]);
-                  if (file) setDraft({ ...draft, image: file.src, imageName: file.name });
-                  setError("");
-                } catch (reason) {
-                  setError(reason.message);
-                }
-              }} />
-            </label>
+          <div className="v2-package-form">
+            <section className="v2-form-section" aria-label="Informasi Paket">
+              <div className="v2-form-grid v2-form-cols-2">
+                <label>
+                  Kategori Katalog
+                  <input value={catalog.find((item) => item.id === draft.categoryId)?.name || ""} readOnly />
+                </label>
+                <label>
+                  Nama Paket *
+                  <input value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} />
+                </label>
+              </div>
+            </section>
+            <section className="v2-form-section" aria-label="Harga">
+              <div className="v2-form-grid v2-form-cols-2">
+                <label>
+                  Harga Normal (Rp)
+                  <input value={draft.compareAt} onChange={(event) => setDraft({ ...draft, compareAt: groupDigits(event.target.value) })} />
+                </label>
+                <label>
+                  Harga Promo Aktif (Rp) *
+                  <input value={draft.price} onChange={(event) => setDraft({ ...draft, price: groupDigits(event.target.value) })} />
+                </label>
+              </div>
+            </section>
+            <section className="v2-form-section" aria-label="Detail Sesi">
+              <div className="v2-form-grid v2-form-cols-3">
+                <label>
+                  Graduate *
+                  <input type="number" min="1" value={draft.graduates} onChange={(event) => setDraft({ ...draft, graduates: Number(event.target.value) || 1 })} />
+                </label>
+                <label>
+                  Minutes * (durasi booking)
+                  <input type="number" min="15" step="15" value={draft.sessionMinutes} onChange={(event) => setDraft({ ...draft, sessionMinutes: Number(event.target.value) || 60 })} />
+                </label>
+                <label>
+                  Edited Photo * (batas kurasi klien)
+                  <input type="number" min="1" value={draft.editedPhotos} onChange={(event) => setDraft({ ...draft, editedPhotos: Number(event.target.value) || 1 })} />
+                </label>
+              </div>
+              <p className="v2-hint v2-form-helper">Minutes menambah jam selesai otomatis di booking. Edited Photo menjadi batas maksimal foto yang bisa dipilih klien (+ add-on).</p>
+            </section>
+            <section className="v2-form-section" aria-label="Poin Tambahan">
+              <label className="is-wide">
+                Poin Tambahan (opsional)
+                <textarea rows={4} value={draft.extraPoints || ""} onChange={(event) => setDraft({ ...draft, extraPoints: event.target.value })} placeholder="Satu baris satu poin, contoh: Unlimited Spot & Shoot" />
+              </label>
+            </section>
+            <section className="v2-form-section" aria-label="Foto Cover">
+              <label className="v2-file is-wide">
+                Foto Cover Paket *
+                <span>
+                  {draft.image ? <img src={draft.image} alt="" /> : <Icon name="image" />}
+                  <em>
+                    {draft.imageName || "Pilih foto cover"}
+                    <small>JPG, PNG, WebP. Maks 3MB.</small>
+                  </em>
+                  <b>{draft.image ? "Ganti Foto" : "Pilih"}</b>
+                </span>
+                <input type="file" accept="image/jpeg,image/png,image/webp" onChange={async (event) => {
+                  try {
+                    const file = await readImageFile(event.target.files?.[0]);
+                    if (file) setDraft({ ...draft, image: file.src, imageName: file.name });
+                    setError("");
+                  } catch (reason) {
+                    setError(reason.message);
+                  }
+                }} />
+              </label>
+            </section>
+            {error ? <p className="v2-error">{error}</p> : null}
           </div>
-          {error ? <p className="v2-error">{error}</p> : null}
         </Modal>
       ) : null}
       {categoryDraft ? (
@@ -596,10 +672,11 @@ export function PortfolioPage() {
                 {board.title}
                 <button type="button" className="v2-icon-btn" aria-label="Ubah kategori" onClick={() => setCategory(board)}><Icon name="pencil" /></button>
               </h2>
-              <div className="v2-actions">
-                <button type="button" className="v2-btn v2-btn-line" onClick={() => setPicked((current) => ({ ...current, [board.id]: board.photos.map((photo) => photo.id) }))}>Pilih semua</button>
+              <div className="v2-folio-toolbar">
+                <button type="button" className="v2-btn v2-btn-line v2-btn-sm" onClick={() => setPicked((current) => ({ ...current, [board.id]: board.photos.map((photo) => photo.id) }))}>Pilih semua</button>
+                <button type="button" className="v2-btn v2-btn-line v2-btn-sm" onClick={() => setPicked((current) => ({ ...current, [board.id]: [] }))}>Reset</button>
                 {selected.length ? (
-                  <button type="button" className="v2-btn v2-btn-line" onClick={() => setPending({ kind: "photos", board, ids: selected })}>Hapus {selected.length} foto</button>
+                  <button type="button" className="v2-btn v2-btn-line v2-btn-sm" onClick={() => setPending({ kind: "photos", board, ids: selected })}>Hapus ({selected.length})</button>
                 ) : null}
                 <button type="button" className="v2-icon-btn" aria-label="Hapus kategori" onClick={() => setPending({ kind: "board", board })}><Icon name="trash" /></button>
               </div>
@@ -618,7 +695,11 @@ export function PortfolioPage() {
                     })}
                   >
                     <img src={photo.src} alt={photo.alt || board.title} />
-                    <i />
+                    <i aria-hidden="true">
+                      <svg viewBox="0 0 12 10" width="12" height="10" fill="none">
+                        <path d="M1 5.2 4.2 8.4 11 1.4" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                    </i>
                   </button>
                 );
               })}
@@ -681,27 +762,74 @@ export function PortfolioPage() {
   );
 }
 
-export function CurationPage({ schedule }) {
+function galleryFor(booking) {
+  if (Array.isArray(booking.photos) && booking.photos.length) return booking.photos;
+  return drivePhotos;
+}
+
+export function CurationPage({ schedule, onStage, onWorkflow }) {
   const [notes, setNotes] = useState(readNotes);
   const [copied, setCopied] = useState("");
+  const [marksTick, setMarksTick] = useState(0);
   const progress = schedule.progress || {};
   const rows = schedule.bookings
-    .filter((booking) => stageFrom(progress, booking.id) >= 3)
+    .filter((booking) => {
+      const stage = stageFrom(progress, booking.id);
+      return stage >= 4 && stage <= 8;
+    })
     .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  void marksTick;
+
   return (
     <div className="v2-stack">
-      <p className="v2-hint">Tampilan mengikuti klien aktif fotografer. Catatan bisa disalin untuk dikirim.</p>
       {rows.length === 0 ? <p className="v2-empty">Belum ada pesanan yang masuk ke kurasi.</p> : null}
       {rows.map((booking) => {
         const stage = stageFrom(progress, booking.id);
         const note = notes[booking.id] || "";
+        const flow = workflowEntry(schedule.workflow, booking.id);
+        const photos = galleryFor(booking);
+        const marked = photos.filter((photo) => flow.marks[photo.id]);
         return (
-          <article className="v2-card v2-order" key={booking.id}>
+          <article className="v2-card v2-order v2-curation" key={booking.id}>
             <h3>{formatLong(booking.date)} – {booking.name}</h3>
             <p>Jam temu {booking.startTime}–{booking.endTime || "—"} · {booking.packageName} · {booking.location || "—"}</p>
             <p className="v2-hint">Tahap {stage}. {STAGES[stage - 1]?.label}</p>
+            {stage >= 4 && stage <= 5 ? (
+              <section>
+                <p className="v2-kicker">Tanda foto ({marked.length}/{photos.length})</p>
+                <div className="v2-folio-grid is-compact">
+                  {photos.map((photo) => {
+                    const on = Boolean(flow.marks[photo.id]);
+                    return (
+                      <button
+                        key={photo.id}
+                        type="button"
+                        className={on ? "is-on" : ""}
+                        onClick={async () => {
+                          await onWorkflow?.({ bookingId: booking.id, action: "toggle-mark", photoId: photo.id });
+                          setMarksTick((value) => value + 1);
+                        }}
+                      >
+                        <img src={photo.src || drivePhotoSrc(photo.id, 400)} alt={photo.name || booking.name} />
+                        <i>{on ? "✓" : ""}</i>
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="v2-card-actions">
+                  <button
+                    type="button"
+                    className="v2-btn v2-btn-forest"
+                    disabled={!onWorkflow || marked.length === 0}
+                    onClick={() => onWorkflow?.({ bookingId: booking.id, action: "verify" })}
+                  >
+                    Verifikasi & buka kurasi klien
+                  </button>
+                </div>
+              </section>
+            ) : null}
             <label>
-              Catatan kurasi
+              Catatan kurasi / revisi
               <textarea
                 rows={3}
                 value={note}
@@ -713,20 +841,32 @@ export function CurationPage({ schedule }) {
                 placeholder="Contoh: klien memilih 18 foto, minta tone lebih hangat."
               />
             </label>
-            <button
-              type="button"
-              className="v2-btn v2-btn-line"
-              onClick={async () => {
-                try {
-                  await navigator.clipboard.writeText(note || `${booking.name} · ${booking.startTime}–${booking.endTime || ""}`);
-                  setCopied(booking.id);
-                } catch {
-                  setCopied("");
-                }
-              }}
-            >
-              {copied === booking.id ? "Tersalin" : "Salin catatan"}
-            </button>
+            <div className="v2-card-actions">
+              <button
+                type="button"
+                className="v2-btn v2-btn-line"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(note || `${booking.name} · ${booking.startTime}–${booking.endTime || ""}`);
+                    setCopied(booking.id);
+                  } catch {
+                    setCopied("");
+                  }
+                }}
+              >
+                {copied === booking.id ? "Tersalin" : "Salin catatan"}
+              </button>
+              {stage === 8 ? (
+                <button type="button" className="v2-btn v2-btn-forest" onClick={() => onStage?.(booking.id, 9)}>
+                  Acc & rilis ke klien
+                </button>
+              ) : null}
+              {stage === 6 ? (
+                <button type="button" className="v2-btn v2-btn-line" onClick={() => onStage?.(booking.id, 7)}>
+                  Klien selesai kurasi → retouch
+                </button>
+              ) : null}
+            </div>
           </article>
         );
       })}

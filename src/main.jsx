@@ -5,6 +5,7 @@ import App from "./App.jsx";
 import { LoginApp, RegisterApp, ResetPasswordApp } from "./AuthApp.jsx";
 import AccountApp from "./AccountApp.jsx";
 import PhotographerApp from "./PhotographerApp.jsx";
+import GalleryAccessApp from "./GalleryAccessApp.jsx";
 import FeedbackApp from "./FeedbackApp.jsx";
 import "./styles.css";
 
@@ -14,6 +15,7 @@ const pages = {
   "/feedback": FeedbackApp,
   "/masuk": LoginApp,
   "/fotografer": PhotographerApp,
+  "/akses": GalleryAccessApp,
   "/daftar": RegisterApp,
   "/ganti-sandi": ResetPasswordApp,
 };

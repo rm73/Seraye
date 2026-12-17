@@ -1,5 +1,6 @@
 import { readProgress, setStage } from "./admin/store";
 import { matchClientBooking } from "./localSchedule";
+import { readSession } from "./session";
 import { publishedFeedback, readFeedback, saveFeedback, setFeatured, withFeatured } from "./feedback";
 import * as localSchedule from "./localSchedule";
 
@@ -85,7 +86,9 @@ export async function loadAdminSchedule() {
     return data;
   }
   localMode = true;
-  return { ...localSchedule.readState(), progress: readProgress(), persistent: true };
+  const state = localSchedule.readState();
+  const progress = Object.keys(state.progress || {}).length ? state.progress : readProgress();
+  return { ...state, progress, persistent: true };
 }
 
 async function localOrServer(localCall, serverCall) {
@@ -170,44 +173,190 @@ export function loginStaff(body) {
   return request("/api/staff/login", { method: "POST", body });
 }
 
-export async function loginClient({ phone, code }) {
+export async function loginClient({ phone, bookingId }) {
   if (await usesLocalStore()) {
-    const booking = matchClientBooking(phone, code);
+    const booking = matchClientBooking(phone, bookingId);
     if (!booking) {
-      const error = new Error("Nomor WhatsApp atau kode booking tidak cocok.");
+      const error = new Error("Nomor WhatsApp atau ID Pemesanan tidak cocok.");
       error.status = 401;
       throw error;
     }
     return { name: booking.name, bookingId: booking.id, local: true };
   }
-  return request("/api/client/login", { method: "POST", body: { phone, code } });
+  return request("/api/client/login", { method: "POST", body: { phone, bookingId } });
 }
 
 export async function submitClientDp(session, body) {
-  if (await usesLocalStore()) return localSchedule.recordClientDp(session.identity, session.gate, body);
-  return request("/api/client/dp", { method: "POST", body, auth: true, token: session.clientToken });
+  const payload = {
+    bookingId: body.bookingId || session.bookingId,
+    bookingFee: body.bookingFee,
+    proofName: body.proof?.name || body.paymentProofName || "",
+    proofMime: body.proof?.mime || "",
+    proofData: body.proof?.src || body.proofData || "",
+  };
+  if (await usesLocalStore()) {
+    return localSchedule.submitLocalDp(session.identity, payload);
+  }
+  return request("/api/client/dp", { method: "POST", body: payload, auth: true, token: session.clientToken });
+}
+
+export async function submitClientSettlement(session, body) {
+  const payload = {
+    bookingId: body.bookingId || session.bookingId,
+    amount: body.amount,
+    proofName: body.proof?.name || "",
+    proofMime: body.proof?.mime || "",
+    proofData: body.proof?.src || "",
+  };
+  if (await usesLocalStore()) {
+    return localSchedule.submitLocalSettlement(session.identity, payload);
+  }
+  return request("/api/client/settlement", { method: "POST", body: payload, auth: true, token: session.clientToken });
+}
+
+export async function reviewPayment(body) {
+  if (await usesLocalStore()) return localSchedule.reviewLocalPayment(body);
+  return request("/api/admin/payment-review", { method: "POST", body, auth: true });
+}
+
+export function paymentProofUrl(bookingId, submissionId) {
+  return `/api/payment-proof?bookingId=${encodeURIComponent(bookingId)}&submissionId=${encodeURIComponent(submissionId)}`;
 }
 
 export async function loadMyBooking(session) {
   if (!session?.bookingId) throw new Error("Sesi klien berakhir. Masuk lagi.");
   if (await usesLocalStore()) {
-    const booking = matchClientBooking(session.identity, session.gate);
+    const booking = matchClientBooking(session.identity, session.bookingId);
     if (!booking || booking.id !== session.bookingId) throw new Error("Sesi klien berakhir. Masuk lagi.");
     return { booking, stage: readProgress()[booking.id] || 1 };
   }
   return request("/api/client/booking", { auth: true, token: session.clientToken });
 }
 
+export async function loadClientBookings(session) {
+  if (!session?.bookingId || !session?.identity) throw new Error("Sesi klien berakhir. Masuk lagi.");
+  if (await usesLocalStore()) {
+    return localSchedule.listClientBookingPayloads(session.identity, session.bookingId);
+  }
+  return request("/api/client/bookings", { auth: true, token: session.clientToken });
+}
+
+export async function postWorkflowAction(body, { photographer = false } = {}) {
+  if (await usesLocalStore()) {
+    const session = readSession();
+    return localSchedule.postWorkflow({
+      bookingId: body.bookingId || body.id,
+      action: body.action,
+      photoId: body.photoId,
+      photographerId: photographer ? session?.photographerId : "",
+    });
+  }
+  return request("/api/workflow", {
+    method: "POST",
+    body,
+    auth: true,
+    token: photographer ? photoToken() : adminToken(),
+  });
+}
+
+export async function submitClientCuration(session, body) {
+  if (await usesLocalStore()) {
+    return localSchedule.submitClientCuration(session.identity, body);
+  }
+  return request("/api/client/curation", { method: "POST", body, auth: true, token: session.clientToken });
+}
+
 export function saveServerAccounts(accounts) {
   return request("/api/admin/accounts", { method: "POST", body: { accounts }, auth: true });
 }
 
-export function loadPhotographerSchedule() {
+export async function loadPhotographerSchedule() {
+  if (await usesLocalStore()) {
+    const state = localSchedule.readState();
+    const session = readSession();
+    const photographerId = session?.photographerId || "";
+    const progress = Object.keys(state.progress || {}).length ? state.progress : readProgress();
+    return {
+      photographerId,
+      photographers: state.photographers,
+      bookings: state.bookings
+        .filter((booking) => booking.photographer === photographerId)
+        .map((booking) => {
+          const { whatsapp, ...rest } = booking;
+          return rest;
+        }),
+      blocks: state.blocks,
+      progress,
+      revisions: state.revisions || {},
+      bookingArchives: state.bookingArchives || {},
+      centralDriveUrl: state.centralDriveUrl || "",
+      workflow: state.workflow || {},
+    };
+  }
   return request("/api/photographer/schedule", { auth: true, token: photoToken() });
 }
 
 export function savePhotographerDrive(id, driveUrl) {
   return request("/api/photographer/drive", { method: "POST", body: { id, driveUrl }, auth: true, token: photoToken() });
+}
+
+export async function submitPhotographerRetouch(id, note = "") {
+  if (await usesLocalStore()) {
+    const session = readSession();
+    return localSchedule.submitPhotographerRetouch(session?.photographerId || "S", id);
+  }
+  return request("/api/photographer/retouch-submit", {
+    method: "POST",
+    body: { id, note },
+    auth: true,
+    token: photoToken(),
+  });
+}
+
+export async function submitClientRevision(session, body) {
+  if (await usesLocalStore()) {
+    return localSchedule.submitClientRevision(session.identity, body);
+  }
+  return request("/api/client/revisions", { method: "POST", body, auth: true, token: session.clientToken });
+}
+
+export async function loadGalleryAccess(code) {
+  if (await usesLocalStore()) {
+    const state = localSchedule.readState();
+    const key = String(code || "").trim().toUpperCase();
+    const booking = state.bookings.find((item) => String(item.accessCode || "").toUpperCase() === key);
+    if (!booking) throw new Error("Kode akses tidak dikenali.");
+    const progress = readProgress();
+    const stage = Number(progress[booking.id]) || 1;
+    const photos = Array.isArray(booking.photos) ? booking.photos : [];
+    return {
+      name: booking.name,
+      packageName: booking.packageName,
+      location: booking.location,
+      dateLabel: new Date(`${booking.date}T00:00:00`).toLocaleDateString("id-ID", {
+        day: "numeric",
+        month: "long",
+        year: "numeric",
+      }),
+      driveUrl: stage >= 9 ? (booking.driveUrl || state.centralDriveUrl) : "",
+      photos,
+    };
+  }
+  return request(`/api/gallery/access?code=${encodeURIComponent(code)}`);
+}
+
+export async function saveCentralDrive(centralDriveUrl) {
+  if (await usesLocalStore()) return localSchedule.saveCentralDrive(centralDriveUrl);
+  return request("/api/admin/central-drive", { method: "POST", body: { centralDriveUrl }, auth: true });
+}
+
+export async function loadAdminInbox() {
+  if (await usesLocalStore()) return localSchedule.readAdminInbox();
+  return request("/api/admin/inbox", { auth: true });
+}
+
+export function clearAdminInbox() {
+  return request("/api/admin/inbox", { method: "DELETE", auth: true });
 }
 
 export async function saveProgress(id, stage, asPhotographer = false) {
@@ -216,8 +365,10 @@ export async function saveProgress(id, stage, asPhotographer = false) {
   }
   return localOrServer(
     () => {
-      setStage(id, stage);
-      return { progress: readProgress() };
+      const progress = localSchedule.setUnifiedProgress(id, stage, {
+        by: asPhotographer ? "photographer" : "admin",
+      });
+      return { progress };
     },
     () => request("/api/progress", { method: "POST", body: { id, stage }, auth: true }),
   );

@@ -1,5 +1,15 @@
 import { buildBookingId, buildMockId, clampBookingFee, isActiveWhatsApp, isGoogleMapsLink, makeAccessCode, sameCode } from "./booking";
 import { packages } from "./data";
+import { packageEditedPhotos } from "./packageSpec";
+import { applyClientPicks } from "./orderFlow";
+import { bookingSnapshot } from "./bookingMeta";
+import { appendStageHistory, normalizeStage } from "./workflow";
+import {
+  h1CutoffWib,
+  isDpAccepted,
+  ledgerFor,
+  settlementDue,
+} from "./payments";
 import {
   addMinutes,
   DEFAULT_PHOTOGRAPHERS,
@@ -170,11 +180,30 @@ function seedState() {
         whatsapp: "081298765432",
         packageId: "sekejap",
         packageName: "Sekejap",
-        location: "ITB Bandung",
+        location: "Titik kumpul ITB Ganesha",
         notes: "Calon client follow-up",
         date: shiftDate(6),
         startTime: "09:00",
         extraPhotos: 2,
+        createdAt: new Date().toISOString(),
+      },
+      {
+        id: "mock-seed-sempurna",
+        name: "Ichsan Demo",
+        whatsapp: "081211223344",
+        packageId: "sempurna",
+        packageName: "Sempurna",
+        location: "-",
+        notes: "-",
+        date: shiftDate(8),
+        startTime: "14:00",
+        extraPhotos: 1,
+        includeMua: true,
+        makeupDate: shiftDate(8),
+        makeupTime: "10:30",
+        hairStyle: "Hairdo",
+        muaAddress: "Kost dekat kampus, Jl. Contoh No. 12",
+        muaMap: "https://maps.app.goo.gl/example",
         createdAt: new Date().toISOString(),
       },
     ],
@@ -189,7 +218,118 @@ function normalizeState(parsed) {
     blocks: Array.isArray(parsed?.blocks) ? parsed.blocks : [],
     photographers: normalizePhotographers(parsed?.photographers),
     mocks: Array.isArray(parsed?.mocks) ? parsed.mocks : [],
+    revisions: parsed?.revisions && typeof parsed.revisions === "object" ? parsed.revisions : {},
+    bookingArchives: parsed?.bookingArchives && typeof parsed.bookingArchives === "object" ? parsed.bookingArchives : {},
+    centralDriveUrl: typeof parsed?.centralDriveUrl === "string" ? parsed.centralDriveUrl : "",
+    adminInbox: Array.isArray(parsed?.adminInbox) ? parsed.adminInbox : [],
+    progress: parsed?.progress && typeof parsed.progress === "object" ? parsed.progress : {},
+    workflow: parsed?.workflow && typeof parsed.workflow === "object" ? parsed.workflow : {},
+    paymentLedger: parsed?.paymentLedger && typeof parsed.paymentLedger === "object" ? parsed.paymentLedger : {},
   };
+}
+
+function syncLegacyProgress(progress) {
+  try {
+    const raw = JSON.parse(localStorage.getItem("seraye-v2") || "{}");
+    localStorage.setItem("seraye-v2", JSON.stringify({ ...raw, progress }));
+  } catch {
+    // abaikan
+  }
+}
+
+function readFlow(state, bookingId) {
+  const base = state.workflow?.[bookingId];
+  return {
+    marks: base?.marks && typeof base.marks === "object" ? { ...base.marks } : {},
+    history: Array.isArray(base?.history) ? base.history.slice() : [],
+    verifiedAt: base?.verifiedAt || "",
+    submittedAt: base?.submittedAt || "",
+    retouchDoneAt: base?.retouchDoneAt || "",
+  };
+}
+
+function writeFlow(state, bookingId, patch) {
+  const workflow = { ...(state.workflow || {}) };
+  const current = readFlow(state, bookingId);
+  workflow[bookingId] = {
+    ...current,
+    ...patch,
+    marks: patch.marks ? { ...current.marks, ...patch.marks } : current.marks,
+    history: patch.history ? patch.history : current.history,
+  };
+  return { ...state, workflow };
+}
+
+export function setUnifiedProgress(bookingId, stage, meta = {}) {
+  const nextStage = normalizeStage(stage);
+  const state = readState();
+  const progress = { ...(state.progress || {}), [bookingId]: nextStage };
+  let patched = writeState({ ...state, progress });
+  syncLegacyProgress(progress);
+  appendStageHistory(bookingId, nextStage, meta.by || "admin", meta.note || "");
+  return progress;
+}
+
+export function postWorkflow({ bookingId, action, photoId, photographerId }) {
+  const state = readState();
+  const booking = state.bookings.find((item) => item.id === bookingId);
+  if (!booking) throw new Error("Booking tidak ditemukan.");
+  if (photographerId && booking.photographer !== photographerId) {
+    throw new Error("Pesanan ini bukan penugasanmu.");
+  }
+  if (action === "toggle-mark") {
+    const flow = readFlow(state, bookingId);
+    const marks = { ...flow.marks };
+    if (marks[photoId]) delete marks[photoId];
+    else marks[photoId] = { by: photographerId ? "photographer" : "admin", at: new Date().toISOString() };
+    const next = writeState(writeFlow(state, bookingId, { marks }));
+    return { workflow: next.workflow[bookingId], progress: next.progress || {} };
+  }
+  if (action === "submit-marks") {
+    const stage = Number(state.progress?.[bookingId]) || 1;
+    if (stage !== 4) throw new Error("Kurasi hanya bisa dikirim pada tahap tanda foto.");
+    const flow = readFlow(state, bookingId);
+    if (!Object.keys(flow.marks).length) throw new Error("Tandai minimal satu foto sebelum dikirim ke admin.");
+    let patched = writeFlow(state, bookingId, { submittedAt: new Date().toISOString() });
+    patched = pushInbox(patched, {
+      type: "curation",
+      bookingId,
+      name: booking.name,
+      message: `Kurasi fotografer: ${Object.keys(flow.marks).length} foto ditandai.`,
+    });
+    patched = writeState(patched);
+    setUnifiedProgress(bookingId, 5, { by: "photographer", note: "Kurasi dikirim ke admin" });
+    return { workflow: patched.workflow[bookingId], progress: readState().progress };
+  }
+  if (action === "verify") {
+    const flow = readFlow(state, bookingId);
+    if (!Object.keys(flow.marks).length) throw new Error("Tandai minimal satu foto untuk klien.");
+    let patched = writeState(writeFlow(state, bookingId, { verifiedAt: new Date().toISOString() }));
+    setUnifiedProgress(bookingId, 6, { by: "admin", note: "Kurasi diverifikasi admin" });
+    return { workflow: patched.workflow[bookingId], progress: readState().progress };
+  }
+  throw new Error("Aksi workflow tidak dikenali.");
+}
+
+export function submitClientCuration(phone, { bookingId, picks }) {
+  const state = readState();
+  const booking = state.bookings.find((item) => item.id === bookingId && phoneKey(item.whatsapp) === phoneKey(phone));
+  if (!booking) throw new Error("Booking tidak ditemukan.");
+  const stage = Number(state.progress?.[bookingId]) || 1;
+  if (stage < 5 || stage > 6) throw new Error("Kurasi klien belum dibuka untuk booking ini.");
+  const photos = applyClientPicks(booking, picks, state.workflow || {});
+  if (!photos.length) throw new Error("Pilih minimal satu foto yang sudah ditandai admin.");
+  let patched = writeState(saveBooking(state, { ...booking, photos }));
+  patched = pushInbox(patched, {
+    type: "client-curation",
+    bookingId,
+    name: booking.name,
+    message: `Klien memilih ${photos.length} foto untuk diedit.`,
+  });
+  patched = writeState(patched);
+  setUnifiedProgress(bookingId, 7, { by: "client", note: "Kurasi klien dikirim" });
+  const saved = readState().bookings.find((item) => item.id === bookingId);
+  return { booking: saved, stage: 7, progress: readState().progress };
 }
 
 export function readState() {
@@ -284,6 +424,7 @@ function buildRecord(input, existing) {
     packageName: selected.name,
     packageCode: selected.code,
     minutes: packageMinutes(selected),
+    editedPhotos: packageEditedPhotos(selected),
     location,
     notes: cleanText(input.notes, 500),
     extraPhotos: Math.max(0, Number(input.extraPhotos) || 0),
@@ -318,24 +459,258 @@ function saveBooking(state, record) {
   return { ...state, bookings };
 }
 
-export function matchClientBooking(phone, code) {
+export function matchClientBooking(phone, bookingId) {
   const key = phoneKey(phone);
-  if (!key || !sameCode(code, code)) return null;
-  return readState().bookings.find((booking) => phoneKey(booking.whatsapp) === key && sameCode(booking.accessCode, code)) || null;
+  const id = String(bookingId || "").trim().toUpperCase();
+  if (!key || !id) return null;
+  return readState().bookings.find((booking) => phoneKey(booking.whatsapp) === key && booking.id.toUpperCase() === id) || null;
 }
 
-export function recordClientDp(phone, code, input) {
-  const state = readState();
-  const current = state.bookings.find((booking) => phoneKey(booking.whatsapp) === phoneKey(phone) && sameCode(booking.accessCode, code));
-  if (!current) throw new Error("Booking tidak ditemukan.");
-  const selected = findPackage(current.packageId);
-  const record = {
-    ...current,
-    bookingFee: clampBookingFee(current.totalPrice, selected?.includesMua, input?.bookingFee),
-    paymentStatus: "dp",
+export function listClientBookings(phone) {
+  const key = phoneKey(phone);
+  if (!key) return [];
+  return readState().bookings.filter((booking) => phoneKey(booking.whatsapp) === key);
+}
+
+export function ensureClientAccount(state, phone, name) {
+  const key = phoneKey(phone);
+  const accounts = Array.isArray(state.accounts) ? state.accounts.slice() : [];
+  if (accounts.some((item) => item.role === "client" && phoneKey(item.phone) === key)) return state;
+  accounts.push({
+    id: `client-${key}`,
+    role: "client",
+    name: cleanText(name, 120) || "Klien Seraye",
+    phone: formatPhoneDisplay(phone),
+    createdAt: new Date().toISOString(),
+  });
+  return { ...state, accounts };
+}
+
+function formatPhoneDisplay(phone) {
+  const digits = phoneKey(phone);
+  if (!digits.startsWith("62")) return phone;
+  return `0${digits.slice(2)}`;
+}
+
+function writePaymentLedger(state, bookingId, patch) {
+  const map = { ...(state.paymentLedger || {}) };
+  const current = ledgerFor(map, bookingId);
+  map[bookingId] = { ...current, ...patch, submissions: patch.submissions || current.submissions };
+  return { ...state, paymentLedger: map };
+}
+
+function syncLocalPaymentBooking(state, bookingId) {
+  const booking = state.bookings.find((item) => item.id === bookingId);
+  if (!booking) return state;
+  const ledger = ledgerFor(state.paymentLedger, bookingId);
+  let paymentStatus = booking.paymentStatus || "belum";
+  let bookingFee = Number(booking.bookingFee) || 0;
+  if (isDpAccepted(ledger)) {
+    paymentStatus = ledger.settlementStatus === "lunas" ? "pelunasan" : "dp";
+    bookingFee = Number(ledger.dpAmountVerified) || bookingFee;
+  } else if (ledger.settlementStatus === "lunas") {
+    paymentStatus = "pelunasan";
+  }
+  return saveBooking(state, { ...booking, paymentStatus, bookingFee });
+}
+
+function sanitizeLocalClient(state, booking) {
+  const ledger = ledgerFor(state.paymentLedger, booking.id);
+  const cutoff = h1CutoffWib(booking.date);
+  const lunas = ledger.settlementStatus === "lunas" || booking.paymentStatus === "pelunasan";
+  const photographers = normalizePhotographers(state.photographers);
+  const match = photographers.find((item) => item.id === booking.photographer);
+  const contact = lunas
+    ? { name: match?.name || "Fotografer", phone: match?.phone || "", locked: false }
+    : null;
+  const view = { ...booking };
+  delete view.photographer;
+  return {
+    booking: view,
+    payment: {
+      dpAmountVerified: ledger.dpAmountVerified,
+      dpStatus: ledger.dpStatus,
+      settlementStatus: ledger.settlementStatus,
+      lastRejectReason: ledger.lastRejectReason,
+      paymentOverdue: ledger.paymentOverdue,
+      settlementDue: settlementDue(booking.totalPrice, ledger.dpAmountVerified),
+      pelunasanDeadline: cutoff ? cutoff.toISOString() : "",
+    },
+    photographerContact: contact,
+    photographerLocked: !contact,
   };
-  const next = writeState(saveBooking(state, record));
-  return { booking: next.bookings.find((item) => item.id === current.id) };
+}
+
+export function listClientBookingPayloads(phone, activeId) {
+  const state = applyLocalPaymentAutomation(readState());
+  const progress = Object.keys(state.progress || {}).length ? state.progress : {};
+  const bookings = listClientBookings(phone).map((booking) => {
+    const stage = Number(progress[booking.id]) || 1;
+    const payload = sanitizeLocalClient(state, booking);
+    if (stage < 9) delete payload.booking.driveUrl;
+    return { ...payload, stage };
+  });
+  return {
+    bookings,
+    activeId,
+    revisions: state.revisions || {},
+    workflow: state.workflow || {},
+    progress,
+    paymentLedger: state.paymentLedger || {},
+  };
+}
+
+function applyLocalPaymentAutomation(state) {
+  let next = state;
+  const now = new Date();
+  (state.bookings || []).forEach((booking) => {
+    if (!booking?.date) return;
+    const cutoff = h1CutoffWib(booking.date);
+    if (!cutoff) return;
+    const ledger = ledgerFor(next.paymentLedger, booking.id);
+    const paymentOverdue = now.getTime() >= cutoff.getTime() && ledger.settlementStatus !== "lunas";
+    if (paymentOverdue !== Boolean(ledger.paymentOverdue)) {
+      next = writePaymentLedger(next, booking.id, { paymentOverdue });
+    }
+    if (now.getTime() >= cutoff.getTime() && ledger.dpStatus === "menunggu_verifikasi") {
+      const pending = ledger.submissions.filter((item) => item.kind === "dp" && item.status === "menunggu_verifikasi");
+      const last = pending[pending.length - 1];
+      if (!last) return;
+      const submissions = ledger.submissions.slice();
+      const idx = submissions.findIndex((item) => item.id === last.id);
+      submissions[idx] = {
+        ...last,
+        status: "diterima",
+        decidedAt: now.toISOString(),
+        decidedBy: "otomatis-h1",
+        autoApproved: true,
+      };
+      next = writePaymentLedger(next, booking.id, {
+        submissions,
+        dpStatus: "diterima",
+        dpAmountVerified: last.amount,
+        dpPendingAmount: 0,
+        lastRejectReason: "",
+      });
+      next = syncLocalPaymentBooking(next, booking.id);
+    }
+  });
+  return writeState(next);
+}
+
+export function submitLocalDp(phone, input) {
+  const state = readState();
+  const booking = state.bookings.find((item) => item.id === cleanText(input.bookingId, 40) && phoneKey(item.whatsapp) === phoneKey(phone));
+  if (!booking) throw new Error("Booking tidak ditemukan.");
+  const ledger = ledgerFor(state.paymentLedger, booking.id);
+  if (ledger.dpStatus === "diterima") throw new Error("DP sudah dikonfirmasi admin.");
+  if (ledger.dpStatus === "menunggu_verifikasi") throw new Error("Bukti DP masih menunggu verifikasi admin.");
+  const selected = findPackage(booking.packageId);
+  const amount = clampBookingFee(booking.totalPrice, selected?.includesMua, input.bookingFee);
+  if (!input.proofData) throw new Error("Bukti pembayaran wajib diunggah.");
+  const submission = {
+    id: `pay-${Date.now().toString(36)}`,
+    kind: "dp",
+    amount,
+    fileName: input.proofName || "bukti.jpg",
+    mime: input.proofMime || "image/jpeg",
+    storageKey: `inline:local`,
+    proofData: input.proofData,
+    status: "menunggu_verifikasi",
+    uploadedAt: new Date().toISOString(),
+    decidedAt: "",
+    decidedBy: "",
+    rejectReason: "",
+  };
+  let next = writePaymentLedger(state, booking.id, {
+    dpPendingAmount: amount,
+    dpStatus: "menunggu_verifikasi",
+    lastRejectReason: "",
+    submissions: ledger.submissions.concat(submission),
+  });
+  next = pushInbox(next, { type: "payment", bookingId: booking.id, name: booking.name, message: `Bukti DP menunggu verifikasi.`, submissionId: submission.id });
+  next = syncLocalPaymentBooking(next, booking.id);
+  next = writeState(ensureClientAccount(next, booking.whatsapp, booking.name));
+  const saved = next.bookings.find((item) => item.id === booking.id);
+  return { ...sanitizeLocalClient(next, saved), stage: Number(next.progress?.[booking.id]) || 1 };
+}
+
+export function submitLocalSettlement(phone, input) {
+  const state = readState();
+  const booking = state.bookings.find((item) => item.id === cleanText(input.bookingId, 40) && phoneKey(item.whatsapp) === phoneKey(phone));
+  if (!booking) throw new Error("Booking tidak ditemukan.");
+  const ledger = ledgerFor(state.paymentLedger, booking.id);
+  if (!isDpAccepted(ledger)) throw new Error("DP harus dikonfirmasi admin sebelum pelunasan.");
+  if (ledger.settlementStatus === "menunggu_verifikasi") throw new Error("Bukti pelunasan masih menunggu verifikasi.");
+  if (ledger.settlementStatus === "lunas") throw new Error("Pelunasan sudah lunas.");
+  const amount = settlementDue(booking.totalPrice, ledger.dpAmountVerified);
+  if (!input.proofData) throw new Error("Bukti pembayaran wajib diunggah.");
+  const submission = {
+    id: `pay-${Date.now().toString(36)}`,
+    kind: "pelunasan",
+    amount,
+    fileName: input.proofName || "bukti.jpg",
+    mime: input.proofMime || "image/jpeg",
+    storageKey: "inline:local",
+    proofData: input.proofData,
+    status: "menunggu_verifikasi",
+    uploadedAt: new Date().toISOString(),
+    decidedAt: "",
+    decidedBy: "",
+    rejectReason: "",
+  };
+  let next = writePaymentLedger(state, booking.id, {
+    settlementStatus: "menunggu_verifikasi",
+    lastRejectReason: "",
+    submissions: ledger.submissions.concat(submission),
+  });
+  next = pushInbox(next, { type: "payment", bookingId: booking.id, name: booking.name, message: `Bukti pelunasan menunggu verifikasi.`, submissionId: submission.id });
+  next = writeState(syncLocalPaymentBooking(next, booking.id));
+  const saved = next.bookings.find((item) => item.id === booking.id);
+  return { ...sanitizeLocalClient(next, saved), stage: Number(next.progress?.[booking.id]) || 1 };
+}
+
+export function reviewLocalPayment(body, seedState, actor = "admin") {
+  const state = seedState || readState();
+  const bookingId = cleanText(body.bookingId, 40);
+  const submissionId = cleanText(body.submissionId, 40);
+  const ledger = ledgerFor(state.paymentLedger, bookingId);
+  const index = ledger.submissions.findIndex((item) => item.id === submissionId);
+  if (index < 0) throw new Error("Pengajuan pembayaran tidak ditemukan.");
+  const submission = ledger.submissions[index];
+  if (submission.status !== "menunggu_verifikasi") throw new Error("Pengajuan ini sudah diputuskan.");
+  const submissions = ledger.submissions.slice();
+  const now = new Date().toISOString();
+  if (body.action === "tolak") {
+    const reason = cleanText(body.reason, 400);
+    if (!reason) throw new Error("Alasan penolakan wajib diisi.");
+    submissions[index] = { ...submission, status: "ditolak", decidedAt: now, decidedBy: actor, rejectReason: reason };
+    const patch = { submissions, lastRejectReason: reason };
+    if (submission.kind === "dp") patch.dpStatus = "ditolak";
+    else patch.settlementStatus = "ditolak";
+    let next = writePaymentLedger(state, bookingId, patch);
+    next = writeState(syncLocalPaymentBooking(next, bookingId));
+    return { paymentLedger: next.paymentLedger, booking: next.bookings.find((item) => item.id === bookingId) };
+  }
+  if (body.action === "terima") {
+    submissions[index] = { ...submission, status: "diterima", decidedAt: now, decidedBy: actor, rejectReason: "", autoApproved: actor === "otomatis-h1" };
+    const patch = { submissions, lastRejectReason: "" };
+    if (submission.kind === "dp") {
+      patch.dpStatus = "diterima";
+      patch.dpAmountVerified = submission.amount;
+      patch.dpPendingAmount = 0;
+    } else {
+      patch.settlementStatus = "lunas";
+    }
+    let next = writePaymentLedger(state, bookingId, patch);
+    next = writeState(syncLocalPaymentBooking(next, bookingId));
+    return { paymentLedger: next.paymentLedger, booking: next.bookings.find((item) => item.id === bookingId) };
+  }
+  throw new Error("Keputusan tidak dikenali.");
+}
+
+export function recordClientDp(phone, bookingId, input) {
+  return submitLocalDp(phone, { ...input, bookingId });
 }
 
 export function createClientBooking(input) {
@@ -344,7 +719,10 @@ export function createClientBooking(input) {
   const record = buildRecord(input, existing);
   assertSlot(state, record);
   record.photographer = assignPhotographer(state, record, "", true);
-  const next = writeState(saveBooking(state, record));
+  let next = writeState(saveBooking(state, record));
+  const progress = { ...(next.progress || {}), [record.id]: 1 };
+  next = writeState({ ...next, progress });
+  syncLegacyProgress(progress);
   return { booking: next.bookings.find((item) => item.id === record.id) };
 }
 
@@ -359,7 +737,15 @@ export function saveAdminBooking(input, method) {
   assertSlot(state, record);
   record.photographer = assignPhotographer(state, record, cleanText(input.photographer, 8).toUpperCase(), false);
   record.source = existing?.source || "admin";
-  let next = writeState(saveBooking(state, record));
+  let base = state;
+  if (existing && bookingSnapshot(existing) !== bookingSnapshot(record)) {
+    const archives = { ...(state.bookingArchives || {}) };
+    const list = Array.isArray(archives[existing.id]) ? archives[existing.id].slice() : [];
+    list.push({ at: new Date().toISOString(), booking: { ...existing } });
+    archives[existing.id] = list.slice(-30);
+    base = { ...state, bookingArchives: archives };
+  }
+  let next = writeState(saveBooking(base, record));
   if (input.mockId) {
     next = writeState({
       ...next,
@@ -499,6 +885,7 @@ function buildMock(input, existing) {
     hairStyle: cleanText(input.hairStyle, 20),
     muaAddress: cleanText(input.muaAddress, 240),
     muaMap: cleanText(input.muaMap, 300),
+    includeMua: Boolean(selected.includesMua || input.includeMua),
     createdAt: existing?.createdAt || new Date().toISOString(),
   };
 }
@@ -522,4 +909,65 @@ export function deleteAdminMock(id) {
   const state = readState();
   const next = writeState({ ...state, mocks: state.mocks.filter((item) => item.id !== id) });
   return { mocks: next.mocks, bookings: next.bookings, blocks: next.blocks, photographers: next.photographers };
+}
+
+const MAX_REVISION_ROUNDS = 3;
+
+function pushInbox(state, entry) {
+  const inbox = Array.isArray(state.adminInbox) ? state.adminInbox.slice() : [];
+  inbox.unshift({ id: `in-${Date.now()}`, at: new Date().toISOString(), ...entry });
+  return { ...state, adminInbox: inbox.slice(0, 100) };
+}
+
+export function submitClientRevision(phone, body) {
+  const state = readState();
+  const id = cleanText(body.bookingId || body.id, 40);
+  const note = cleanText(body.note, 500);
+  const booking = state.bookings.find((item) => item.id === id && phoneKey(item.whatsapp) === phoneKey(phone));
+  if (!booking) throw new Error("Booking tidak ditemukan.");
+  const stage = Number(state.progress?.[id]) || 1;
+  if (stage < 9) throw new Error("Edit tambahan baru bisa diajukan setelah hasil final dirilis.");
+  const revisions = { ...(state.revisions || {}) };
+  const bucket = revisions[id] || { used: 0, items: [] };
+  const used = Number(bucket.used) || 0;
+  if (used >= MAX_REVISION_ROUNDS) throw new Error("Kuota edit tambahan (3x) untuk booking ini sudah habis.");
+  if (!note) throw new Error("Tulis catatan edit yang kamu inginkan.");
+  const item = {
+    id: `rev-${Date.now().toString(36)}`,
+    note,
+    priority: Boolean(body.priority),
+    order: Number(body.order) || Date.now(),
+    status: "open",
+    createdAt: new Date().toISOString(),
+  };
+  revisions[id] = { used: used + 1, items: bucket.items.concat(item) };
+  let next = pushInbox(state, { type: "revision", bookingId: id, name: booking.name, message: note, priority: Boolean(body.priority) });
+  writeState({ ...next, revisions });
+  setUnifiedProgress(id, 7, { by: "client", note: "Revisi edit tambahan" });
+  return { revisions: revisions[id], progress: 7 };
+}
+
+export function saveCentralDrive(url) {
+  const next = writeState({ ...readState(), centralDriveUrl: cleanText(url, 400) });
+  return { centralDriveUrl: next.centralDriveUrl };
+}
+
+export function readAdminInbox() {
+  return { inbox: readState().adminInbox || [] };
+}
+
+export function submitPhotographerRetouch(photographerId, bookingId) {
+  const state = readState();
+  const booking = state.bookings.find((item) => item.id === bookingId && item.photographer === photographerId);
+  if (!booking) throw new Error("Pesanan ini bukan penugasanmu.");
+  const progress = { ...(JSON.parse(localStorage.getItem("seraye-v2") || "{}").progress || {}) };
+  const next = writeState(pushInbox(state, {
+    type: "retouch",
+    bookingId,
+    name: booking.name,
+    message: "Retouch selesai — menunggu acc admin.",
+    photographerId,
+  }));
+  setUnifiedProgress(bookingId, 8, { by: "photographer", note: "Retouch selesai — menunggu acc admin." });
+  return { progress: readState().progress, notified: true, adminInbox: next.adminInbox };
 }

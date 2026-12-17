@@ -1,34 +1,32 @@
 import { useEffect, useMemo, useState } from "react";
-import { loadPhotographerSchedule, photoToken, savePhotographerDrive, saveProgress, setPhotoToken } from "./api";
-import { packages } from "./data";
-import { stageFrom } from "./admin/store";
-import { clearSession, readSession } from "./session";
-import { Icon, Pager, formatLong, shiftDate, todayStamp, whatsAppLink } from "./admin/ui";
+import { loadPhotographerSchedule, photoToken, postWorkflowAction, saveProgress, setPhotoToken, submitPhotographerRetouch } from "./api";
+import { packageEditedPhotos } from "./packageSpec";
+import { stageFrom, STAGES } from "./admin/store";
+import {
+  centralDriveUrl,
+  formatWorkDeadline,
+  PHOTOGRAPHER_STAGES,
+  photographerStepState,
+  workDeadlineStamp,
+} from "./bookingMeta";
+import { hasUrgentRevision, revisionsFor, syncRevisionMap } from "./revisions";
+import { drivePhotoSrc, drivePhotos } from "./accountData";
+import { roleStageHint, stageLabel, workflowEntry } from "./orderFlow";
+import { hydrateWorkflowFromServer, mergeServerProgress, MAX_STAGE, saveWorkflow } from "./workflow";
+import { clearSession, displayName, readSession } from "./session";
+import { Icon, Pager, formatLong, shiftDate, todayStamp } from "./admin/ui";
 
 const NAV = [
   ["track", "Track Pengerjaan", "calendar"],
   ["upload", "Unggah Hasil Foto", "image"],
-  ["queue", "Antrian", "clock"],
-  ["history", "Data Booking", "users"],
+  ["history", "Histori Pengerjaan", "users"],
+  ["account", "Kelola Akun", "users"],
 ];
 
-const STAGE_LABELS = ["Sesi foto", "Foto diunggah", "Kurasi klien", "Retouch", "Final gdrive"];
-const CHAT_KEY = "seraye-photo-chat";
 const PAGE_SIZE = 5;
 
-function readChat() {
-  try {
-    const parsed = JSON.parse(localStorage.getItem(CHAT_KEY) || "{}");
-    return parsed && typeof parsed === "object" ? parsed : {};
-  } catch {
-    return {};
-  }
-}
-
 function editedBase(booking) {
-  const pack = packages.find((item) => item.id === booking.packageId);
-  const point = pack?.points?.find((item) => /edited photo/i.test(item));
-  const base = point ? Number(String(point).match(/\d+/)?.[0]) || 0 : 0;
+  const base = Number(booking.editedPhotos) || packageEditedPhotos(booking);
   const extra = Number(booking.extraPhotos) || 0;
   return { base, extra, total: base + extra };
 }
@@ -40,24 +38,12 @@ function photoLabel(booking) {
   return `${count.total} Foto (${count.base} Paket + ${count.extra} Add-on)`;
 }
 
-function deadlineStamp(booking) {
-  return booking?.date ? shiftDate(booking.date, 7) : "";
-}
-
 function dayDiff(stamp) {
   if (!stamp) return 0;
   const end = new Date(`${stamp}T00:00:00`);
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   return Math.round((end.getTime() - today.getTime()) / 86400000);
-}
-
-function deadlineText(booking) {
-  const diff = dayDiff(deadlineStamp(booking));
-  if (diff > 1) return `Deadline: ${diff} Hari Lagi`;
-  if (diff === 1) return "Deadline: Besok";
-  if (diff === 0) return "Deadline: Hari ini";
-  return `Deadline: lewat ${Math.abs(diff)} hari`;
 }
 
 function monthCells(anchor) {
@@ -104,18 +90,21 @@ function clockRange(booking) {
   return `${start}${end ? ` - ${end}` : ""} WIB`;
 }
 
-function initials(name) {
-  const parts = String(name || "").trim().split(/\s+/).slice(0, 2);
-  return parts.map((part) => part[0] || "").join("").toUpperCase() || "SM";
-}
-
 function closedOn(blocks, stamp) {
   return (blocks || []).some((block) => stamp >= block.startDate && stamp <= block.endDate && !block.startTime && !block.endTime);
 }
 
 export default function PhotographerApp() {
   const [session] = useState(() => readSession());
-  const [schedule, setSchedule] = useState({ bookings: [], blocks: [], progress: {}, photographerId: "" });
+  const [schedule, setSchedule] = useState({
+    bookings: [],
+    blocks: [],
+    progress: {},
+    photographerId: "",
+    revisions: {},
+    bookingArchives: {},
+    centralDriveUrl: "",
+  });
   const [page, setPage] = useState("track");
   const [anchor, setAnchor] = useState(`${todayStamp().slice(0, 7)}-01`);
   const [selected, setSelected] = useState(todayStamp());
@@ -125,12 +114,12 @@ export default function PhotographerApp() {
   const [monthFilter, setMonthFilter] = useState("");
   const [doneOnly, setDoneOnly] = useState(false);
   const [historyPage, setHistoryPage] = useState(1);
-  const [driveDraft, setDriveDraft] = useState("");
   const [edited, setEdited] = useState({});
-  const [chat, setChat] = useState(readChat);
-  const [draft, setDraft] = useState("");
+  const [preview, setPreview] = useState(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [markTick, setMarkTick] = useState(0);
+  void markTick;
 
   useEffect(() => {
     if (!session || session.role !== "photographer" || !photoToken()) {
@@ -140,11 +129,17 @@ export default function PhotographerApp() {
 
   async function refresh() {
     const data = await loadPhotographerSchedule();
+    syncRevisionMap(data.revisions);
+    if (data.workflow) hydrateWorkflowFromServer(data.workflow);
+    if (data.progress) mergeServerProgress(data.progress);
     setSchedule({
       bookings: data.bookings || [],
       blocks: data.blocks || [],
       progress: data.progress || {},
       photographerId: data.photographerId || session?.photographerId || "",
+      revisions: data.revisions || {},
+      bookingArchives: data.bookingArchives || {},
+      centralDriveUrl: data.centralDriveUrl || "",
     });
   }
 
@@ -154,11 +149,17 @@ export default function PhotographerApp() {
     loadPhotographerSchedule()
       .then((data) => {
         if (ignore) return;
+        syncRevisionMap(data.revisions);
+        if (data.workflow) hydrateWorkflowFromServer(data.workflow);
+        if (data.progress) mergeServerProgress(data.progress);
         setSchedule({
           bookings: data.bookings || [],
           blocks: data.blocks || [],
           progress: data.progress || {},
           photographerId: data.photographerId || session.photographerId || "",
+          revisions: data.revisions || {},
+          bookingArchives: data.bookingArchives || {},
+          centralDriveUrl: data.centralDriveUrl || "",
         });
       })
       .catch((reason) => {
@@ -174,62 +175,72 @@ export default function PhotographerApp() {
     [schedule.bookings, schedule.photographerId],
   );
   const active = useMemo(
-    () => mine.filter((booking) => stageFrom(schedule.progress, booking.id) < 5).sort((a, b) => deadlineStamp(a).localeCompare(deadlineStamp(b))),
-    [mine, schedule.progress],
+    () => mine
+      .filter((booking) => stageFrom(schedule.progress, booking.id) < MAX_STAGE)
+      .sort((a, b) => {
+        const ua = hasUrgentRevision(a.id, schedule.revisions) ? 1 : 0;
+        const ub = hasUrgentRevision(b.id, schedule.revisions) ? 1 : 0;
+        if (ub !== ua) return ub - ua;
+        const orderA = Number(a.sortOrder) || 0;
+        const orderB = Number(b.sortOrder) || 0;
+        if (orderA !== orderB) return orderA - orderB;
+        return workDeadlineStamp(a).localeCompare(workDeadlineStamp(b));
+      }),
+    [mine, schedule.progress, schedule.revisions],
   );
   const focus = mine.find((booking) => booking.id === focusId) || active[0] || mine[0] || null;
 
-  useEffect(() => {
-    setDriveDraft(focus?.driveUrl || "");
-  }, [focus?.id, focus?.driveUrl]);
-
   if (!session || session.role !== "photographer") return null;
 
+  const sharedDrive = centralDriveUrl(schedule);
   const cells = monthCells(anchor);
   const sessions = new Set(mine.map((booking) => booking.date));
-  const deadlines = new Set(mine.map(deadlineStamp));
+  const deadlines = new Set(mine.map(workDeadlineStamp));
   const dayBookings = mine.filter((booking) => booking.date === selected);
-  const dayDeadlines = mine.filter((booking) => deadlineStamp(booking) === selected);
+  const dayDeadlines = mine.filter((booking) => workDeadlineStamp(booking) === selected);
   const dayDetail = dayBookings[0] || dayDeadlines[0] || null;
   const dayKind = dayBookings.length ? "Sesi Foto" : dayDeadlines.length ? "Deadline Edit" : closedOn(schedule.blocks, selected) ? "Libur / Ditutup" : "";
 
-  async function advance(booking) {
+  async function advance(booking, targetStage) {
     const stage = stageFrom(schedule.progress, booking.id);
-    if (stage >= 4) return;
+    const next = targetStage || (stage === 2 ? 3 : stage === 3 ? 4 : stage === 7 ? 7 : Math.min(7, stage + 1));
+    if (next <= stage || next > 7) return;
     setError("");
     setNotice("");
     try {
-      await saveProgress(booking.id, stage + 1, true);
+      await saveProgress(booking.id, next, true);
       await refresh();
-      setNotice(`Tahap ${STAGE_LABELS[stage]} ditandai untuk ${booking.name}.`);
+      setNotice(`Tahap ${STAGES[next - 1]?.label || next} ditandai untuk ${booking.name}.`);
     } catch (reason) {
       setError(reason.message);
     }
   }
 
-  async function saveDrive(booking) {
+  async function sendMarksToAdmin(booking) {
+    const stage = stageFrom(schedule.progress, booking.id);
+    if (stage !== 4) return;
     setError("");
     setNotice("");
     try {
-      await savePhotographerDrive(booking.id, driveDraft.trim());
+      await postWorkflowAction({ bookingId: booking.id, action: "submit-marks" }, { photographer: true });
       await refresh();
-      setNotice("Tautan Drive tersimpan. Tahap final ditandai.");
-      window.open(driveDraft.trim(), "_blank", "noopener");
+      setNotice("Tanda kurasi dikirim ke admin. Tahap kini verifikasi admin.");
     } catch (reason) {
       setError(reason.message);
     }
   }
 
-  function sendChat(booking) {
-    const text = draft.trim();
-    if (!text) return;
-    const next = {
-      ...chat,
-      [booking.id]: [...(chat[booking.id] || []), { id: `${Date.now()}`, from: "photo", text, at: new Date().toISOString() }],
-    };
-    localStorage.setItem(CHAT_KEY, JSON.stringify(next));
-    setChat(next);
-    setDraft("");
+  async function finishRetouch(booking) {
+    setError("");
+    setNotice("");
+    try {
+      await submitPhotographerRetouch(booking.id, `Retouch selesai untuk ${booking.name}. Menunggu acc admin.`);
+      saveWorkflow(booking.id, { retouchDoneAt: new Date().toISOString() });
+      await refresh();
+      setNotice("Retouch dikirim ke admin. Notifikasi chat admin terkirim.");
+    } catch (reason) {
+      setError(reason.message);
+    }
   }
 
   const months = [...new Set(mine.map((booking) => String(booking.date || "").slice(0, 7)).filter((item) => /^\d{4}-\d{2}$/.test(item)))].sort().reverse();
@@ -237,7 +248,7 @@ export default function PhotographerApp() {
     const blob = `${booking.name} ${booking.location}`.toLowerCase();
     if (query.trim() && !blob.includes(query.trim().toLowerCase())) return false;
     if (monthFilter && !String(booking.date).startsWith(monthFilter)) return false;
-    if (doneOnly && stageFrom(schedule.progress, booking.id) < 5) return false;
+    if (doneOnly && stageFrom(schedule.progress, booking.id) < MAX_STAGE) return false;
     return true;
   });
   const pages = Math.max(1, Math.ceil(history.length / PAGE_SIZE));
@@ -249,11 +260,6 @@ export default function PhotographerApp() {
     if (filter === "edited") return Boolean(edited[`${focus?.id}:${photo.id}`]);
     return true;
   });
-  const thread = focus ? [
-    ...(focus.notes ? [{ id: "note", from: "client", text: focus.notes, at: focus.createdAt || "" }] : []),
-    ...(chat[focus.id] || []),
-  ] : [];
-
   return (
     <div className="v2-app is-photo">
       <aside className="v2-side">
@@ -272,22 +278,12 @@ export default function PhotographerApp() {
         <header className="v2-top">
           <div>
             <h1>{NAV.find(([id]) => id === page)?.[1]}</h1>
-            {page === "track" ? <p className="v2-lead">Pantau kalender deadline, detail klien yang di-assign admin, dan progres 5 tahap pengerjaan.</p> : null}
-            {page === "history" ? <p className="v2-lead">Riwayat sesi foto dan dokumentasi pengerjaan yang telah selesai.</p> : null}
+            {page === "track" ? <p className="v2-lead">Pantau kalender deadline, detail klien yang di-assign admin, dan progres terhubung dengan admin & klien.</p> : null}
+            {page === "history" ? <p className="v2-lead">Riwayat sesi, arsip perubahan booking dari admin, dan pekerjaan final.</p> : null}
+            {page === "account" ? <p className="v2-lead">Kelola sesi masuk. Kata sandi hanya diubah oleh admin.</p> : null}
           </div>
           <div className="v2-cal-nav">
             <a href="/">Lihat situs</a>
-            <button
-              type="button"
-              className="v2-btn v2-btn-line"
-              onClick={() => {
-                clearSession();
-                setPhotoToken("");
-                window.location.assign("/masuk");
-              }}
-            >
-              Keluar
-            </button>
           </div>
         </header>
         {error ? <p className="v2-error">{error}</p> : null}
@@ -346,7 +342,7 @@ export default function PhotographerApp() {
                     <>
                       <strong>{dayDetail.name}</strong>
                       <dl>
-                        <div><dt>Nomor WhatsApp</dt><dd>{dayDetail.whatsapp || "—"}</dd></div>
+                        <div><dt>Jam temu</dt><dd>{clockRange(dayDetail)}</dd></div>
                         <div><dt>Lokasi tikum</dt><dd>{dayDetail.location || "—"}</dd></div>
                         <div><dt>Paket layanan</dt><dd>{dayDetail.packageName}</dd></div>
                       </dl>
@@ -364,31 +360,56 @@ export default function PhotographerApp() {
               {active.length === 0 ? <p className="v2-empty">Belum ada klien aktif pada akun ini.</p> : null}
               {active.map((booking) => {
                 const stage = stageFrom(schedule.progress, booking.id);
+                const urgent = hasUrgentRevision(booking.id, schedule.revisions);
+                const openRevisions = revisionsFor(booking.id, schedule.revisions).items.filter((item) => item.status === "open");
                 return (
-                  <article className="v2-card photo-job" key={booking.id}>
+                  <article className={`v2-card photo-job${urgent ? " is-urgent" : ""}`} key={booking.id}>
                     <header className="v2-card-head">
                       <div>
                         <h3>{booking.name}</h3>
-                        <p className={dayDiff(deadlineStamp(booking)) <= 1 ? "is-soon" : ""}>{deadlineText(booking)}</p>
+                        <p className={dayDiff(workDeadlineStamp(booking)) <= 1 ? "is-soon" : ""}>{formatWorkDeadline(booking)}</p>
+                        <p className="v2-hint">{roleStageHint("photographer", stage)} · {stageLabel(stage)}</p>
+                        {urgent ? <p className="photo-urgent">Prioritas edit — target selesai 7 hari</p> : null}
                       </div>
-                      <button type="button" className="v2-btn v2-btn-forest" disabled={stage >= 4} onClick={() => advance(booking)}>Update Tahap</button>
+                      {stage === 7 ? (
+                        <button type="button" className="v2-btn v2-btn-forest" onClick={() => finishRetouch(booking)}>
+                          Submit retouch ke admin
+                        </button>
+                      ) : (
+                        <button type="button" className="v2-btn v2-btn-forest" disabled={stage >= 7 || stage === 4 || stage === 5 || stage === 6} onClick={() => advance(booking)}>
+                          {stage === 2 ? "Selesai sesi" : stage === 3 ? "Raw sudah di Drive" : "Update tahap"}
+                        </button>
+                      )}
                     </header>
                     <div className="photo-facts">
-                      <div><span>Nomor WhatsApp</span><strong>{booking.whatsapp || "—"}</strong></div>
+                      <div><span>Jam temu</span><strong>{clockRange(booking)}</strong></div>
                       <div><span>Lokasi titik kumpul</span><strong>{booking.location || "—"}</strong></div>
                       <div><span>Paket layanan</span><strong>{booking.packageName}</strong></div>
                       <div><span>Jumlah foto diedit</span><strong>{photoLabel(booking)}</strong></div>
                     </div>
+                    {openRevisions.length ? (
+                      <div className="photo-revision-notes">
+                        <strong>Catatan edit tambahan klien</strong>
+                        <ul>
+                          {openRevisions.map((item) => (
+                            <li key={item.id}>
+                              {item.priority ? <em className="is-priority">Prioritas</em> : null}
+                              {item.note}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ) : null}
                     <div className="photo-stage-head">
-                      <span>Progres 5 tahap pengerjaan</span>
-                      <span>Tahap {stage} dari 5: {STAGE_LABELS[stage - 1]}</span>
+                      <span>Progres pengerjaan fotografer</span>
+                      <span>{STAGES[stage - 1]?.label}</span>
                     </div>
                     <ol className="photo-stages">
-                      {STAGE_LABELS.map((label, index) => {
-                        const id = index + 1;
-                        const state = id < stage ? "is-done" : id === stage ? "is-now" : "";
-                        return <li key={label} className={state}>{id < stage ? "✓" : id}. {label}</li>;
-                      })}
+                      {PHOTOGRAPHER_STAGES.map((item) => (
+                        <li key={item.label} className={photographerStepState(stage, item.stage)}>
+                          {photographerStepState(stage, item.stage) === "is-done" ? "✓" : "•"} {item.label}
+                        </li>
+                      ))}
                     </ol>
                   </article>
                 );
@@ -399,6 +420,41 @@ export default function PhotographerApp() {
 
         {page === "upload" && focus ? (
           <div className="v2-stack">
+            {stageFrom(schedule.progress, focus.id) >= 3 ? (
+              <section className="v2-card v2-curation">
+                <header className="v2-card-head">
+                  <h2>Kurasi image — tandai foto untuk klien</h2>
+                  <button type="button" className="v2-btn v2-btn-forest" onClick={() => sendMarksToAdmin(focus)} disabled={stageFrom(schedule.progress, focus.id) !== 4}>
+                    Kirim ke admin
+                  </button>
+                </header>
+                <p className="v2-hint">Foto bertanda akan diverifikasi admin sebelum klien bisa memilih. Data tanda tidak hilang saat rollback tahap.</p>
+                <div className="v2-folio-grid is-compact">
+                  {(focus.photos?.length ? focus.photos : drivePhotos).map((photo) => {
+                    const marked = Boolean(workflowEntry(schedule.workflow, focus.id).marks[photo.id]);
+                    return (
+                      <button
+                        key={photo.id}
+                        type="button"
+                        className={marked ? "is-on" : ""}
+                        onClick={async () => {
+                          await postWorkflowAction({
+                            bookingId: focus.id,
+                            action: "toggle-mark",
+                            photoId: photo.id,
+                          }, { photographer: true });
+                          await refresh();
+                          setMarkTick((value) => value + 1);
+                        }}
+                      >
+                        <img src={photo.src || drivePhotoSrc(photo.id, 400)} alt={photo.name || focus.name} />
+                        <i>{marked ? "✓" : ""}</i>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : null}
             <section className="v2-card photo-upload-bar">
               <label>
                 Klien aktif
@@ -408,11 +464,8 @@ export default function PhotographerApp() {
                   ))}
                 </select>
               </label>
-              <label>
-                Tautan Google Drive
-                <input value={driveDraft} onChange={(event) => setDriveDraft(event.target.value)} placeholder="https://drive.google.com/..." />
-              </label>
-              <button type="button" className="v2-btn v2-btn-forest" onClick={() => saveDrive(focus)}>Simpan & Arahkan ke GDrive</button>
+              <p className="v2-hint">Google Drive terpusat diatur admin. Fotografer mengunggah ke folder ini, bukan mengubah tautan.</p>
+              <a className="v2-btn v2-btn-forest" href={focus.driveUrl || sharedDrive} target="_blank" rel="noreferrer">Buka Google Drive</a>
             </section>
             <div className="photo-filters" role="tablist" aria-label="Filter foto">
               <button type="button" className={filter === "all" ? "is-on" : ""} onClick={() => setFilter("all")}>Semua Foto ({photos.length})</button>
@@ -426,7 +479,9 @@ export default function PhotographerApp() {
                 const file = edited[key];
                 return (
                   <article key={photo.id}>
-                    <img src={file?.url || photo.src} alt={photo.name || focus.name} />
+                    <button type="button" className="photo-thumb-open" onClick={() => setPreview({ src: file?.url || photo.src, name: photo.name })}>
+                      <img src={file?.url || photo.src || drivePhotoSrc(photo.id, 480)} alt={photo.name || focus.name} />
+                    </button>
                     <div>
                       <span className={file ? "is-done" : "is-due"}>{file ? "Selesai Edit" : "Perlu Retouch"}</span>
                       {photo.note ? <p>“{photo.note}”</p> : <p>{photo.name || "Tanpa catatan kurasi."}</p>}
@@ -451,60 +506,6 @@ export default function PhotographerApp() {
         ) : null}
         {page === "upload" && !focus ? <p className="v2-empty">Belum ada booking yang ditugaskan ke akun ini.</p> : null}
 
-        {page === "queue" ? (
-          <div className="photo-queue">
-            <div className="photo-queue-list">
-              {active.length === 0 ? <p className="v2-empty">Antrian kosong.</p> : null}
-              {active.map((booking) => {
-                const stage = stageFrom(schedule.progress, booking.id);
-                const soon = dayDiff(deadlineStamp(booking)) <= 1;
-                const picked = (focus?.id || active[0]?.id) === booking.id;
-                return (
-                  <button key={booking.id} type="button" className={picked ? "is-on" : ""} onClick={() => setFocusId(booking.id)}>
-                    <span className="photo-avatar">{initials(booking.name)}</span>
-                    <span>
-                      <strong>{booking.name}</strong>
-                      <small>{booking.packageName} · {STAGE_LABELS[stage - 1]}</small>
-                      <small>{booking.notes ? `“${booking.notes}”` : "Belum ada catatan klien."}</small>
-                    </span>
-                    <em className={soon ? "is-soon" : ""}>{deadlineText(booking).replace("Deadline: ", "Deadline: ")}</em>
-                  </button>
-                );
-              })}
-            </div>
-            {focus ? (
-              <section className="photo-thread">
-                <header>
-                  <div>
-                    <h2>{focus.name}</h2>
-                    <p>{focus.whatsapp || "—"} · {focus.packageName}</p>
-                  </div>
-                  <a className="v2-btn v2-btn-forest" href={whatsAppLink(focus.whatsapp)} target="_blank" rel="noreferrer">Chat via WhatsApp</a>
-                </header>
-                <p className="photo-thread-day">Hari ini · Sesi {STAGE_LABELS[stageFrom(schedule.progress, focus.id) - 1]}</p>
-                <div className="photo-bubbles">
-                  {thread.length === 0 ? <p className="v2-empty">Belum ada pesan. Catatan klien dan balasanmu di browser ini tampil di sini.</p> : null}
-                  {thread.map((item) => (
-                    <article key={item.id} className={item.from === "photo" ? "is-photo" : ""}>
-                      <p>{item.text}</p>
-                      <time>{item.at ? new Date(item.at).toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" }) : ""} WIB</time>
-                    </article>
-                  ))}
-                </div>
-                <form
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    sendChat(focus);
-                  }}
-                >
-                  <input value={draft} onChange={(event) => setDraft(event.target.value)} placeholder={`Tulis pesan untuk ${focus.name}...`} />
-                  <button className="v2-btn v2-btn-forest" type="submit">Kirim</button>
-                </form>
-              </section>
-            ) : null}
-          </div>
-        ) : null}
-
         {page === "history" ? (
           <section className="v2-stack">
             <div className="photo-history-tools">
@@ -525,7 +526,7 @@ export default function PhotographerApp() {
               <table className="v2-table">
                 <thead>
                   <tr>
-                    <th>Nama klien & no. WA</th>
+                    <th>Nama klien & jam temu</th>
                     <th>Tanggal sesi</th>
                     <th>Paket & lokasi</th>
                     <th>Jumlah foto edit</th>
@@ -534,10 +535,10 @@ export default function PhotographerApp() {
                 </thead>
                 <tbody>
                   {historyRows.map((booking) => {
-                    const done = stageFrom(schedule.progress, booking.id) >= 5 && booking.driveUrl;
+                    const done = stageFrom(schedule.progress, booking.id) >= MAX_STAGE && booking.driveUrl;
                     return (
                       <tr key={booking.id}>
-                        <td><strong>{booking.name}</strong><br />{booking.whatsapp || "—"}</td>
+                        <td><strong>{booking.name}</strong><br />{clockRange(booking)}</td>
                         <td>{formatLong(booking.date)}<br />{clockRange(booking)}</td>
                         <td><strong>{booking.packageName}</strong><br />{booking.location || "—"}</td>
                         <td>{photoLabel(booking)}</td>
@@ -559,7 +560,46 @@ export default function PhotographerApp() {
               <p>Menampilkan {historyRows.length} dari {history.length} riwayat sesi selesai</p>
               <Pager page={historyPageSafe} pages={pages} onPage={setHistoryPage} />
             </div>
+            {(schedule.bookingArchives && Object.keys(schedule.bookingArchives).length) ? (
+              <section className="v2-card">
+                <h2>Arsip perubahan booking (admin)</h2>
+                <p className="v2-hint">Setiap kali admin mengubah jadwal atau detail booking, versi lama tersimpan otomatis.</p>
+                <ul className="photo-archive-list">
+                  {mine.flatMap((booking) => (schedule.bookingArchives[booking.id] || []).map((entry) => (
+                    <li key={`${booking.id}-${entry.at}`}>
+                      <strong>{booking.name}</strong> · {new Date(entry.at).toLocaleString("id-ID")}
+                      <span>{entry.booking?.date} {entry.booking?.startTime} → fotografer {entry.booking?.photographer || "—"}</span>
+                    </li>
+                  )))}
+                </ul>
+              </section>
+            ) : null}
           </section>
+        ) : null}
+
+        {page === "account" ? (
+          <section className="v2-card v2-stack">
+            <h2>{displayName(session.identity) || session.name}</h2>
+            <p>Nomor masuk: <strong>{session.identity}</strong></p>
+            <p className="v2-hint">Untuk mengganti kata sandi, hubungi admin Seraye Moments. Admin mengatur sandi dari menu Kelola Akun Pengguna.</p>
+            <button
+              type="button"
+              className="v2-btn v2-btn-line"
+              onClick={() => {
+                clearSession();
+                setPhotoToken("");
+                window.location.assign("/masuk");
+              }}
+            >
+              Keluar
+            </button>
+          </section>
+        ) : null}
+        {preview ? (
+          <div className="photo-preview" role="dialog" aria-modal="true" aria-label="Pratinjau foto">
+            <button type="button" onClick={() => setPreview(null)}>Tutup</button>
+            <img src={preview.src || drivePhotoSrc(preview.id, 1600)} alt={preview.name || "Pratinjau"} />
+          </div>
         ) : null}
       </main>
     </div>

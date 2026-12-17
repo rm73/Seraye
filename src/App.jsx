@@ -9,15 +9,15 @@ import {
   shiftStamp,
   todayStamp,
 } from "./booking";
-import { createClientBooking, loadAvailability, loadPublicFeedback } from "./api";
+import { createClientBooking, loadAvailability, loadPublicFeedback, loginClient, submitClientDp } from "./api";
+import { PaymentModal } from "./PaymentModal";
 import { MUA_DP, packages as sourcePackages, PHOTO_ADDON, STANDARD_DP, terms } from "./data";
 import { readCatalog, readCatalogPackages, readFaq, readNews, readPortfolio } from "./admin/store";
 import { maskClientName } from "./feedback";
 import { publishedTestimonials, submitTestimonial } from "./testimonials";
 import { addMinutes, normalizeTime, packageMinutes, slotStatus } from "./schedule";
 import { SERAYE_WHATSAPP } from "./config";
-import { downloadInvoice, formatSessionDate, invoiceLines } from "./invoice";
-import { readSession } from "./session";
+import { readSession, formatPhone, writeSession } from "./session";
 
 const defaultPackageId = "sekejap";
 const logoSrc = "/assets/logo%20seraye%20moments%20-%20Gold%20(1).png";
@@ -219,6 +219,85 @@ function NewsGrid({ posts, onOpen }) {
   );
 }
 
+function testimonialStars(rating) {
+  const stars = Math.max(0, Math.min(5, Number(rating) || 0));
+  return (
+    <div className="testimonial-stars" aria-label={`${stars} dari 5 bintang`}>
+      {Array.from({ length: 5 }, (_, index) => (
+        <span key={index} className={index < stars ? "is-filled" : "is-outline"} aria-hidden="true">
+          {index < stars ? "★" : "☆"}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function TestimonialCard({ item }) {
+  const [expanded, setExpanded] = useState(false);
+  const message = String(item.message || "").trim();
+  const long = message.length > 160;
+
+  return (
+    <article className={`testimonial-card${expanded ? " is-expanded" : ""}`}>
+      <strong className="testimonial-name" title={item.name}>{item.name}</strong>
+      {testimonialStars(item.rating)}
+      <p className="testimonial-quote">{message || "—"}</p>
+      {long && !expanded ? (
+        <button type="button" className="testimonial-more" onClick={() => setExpanded(true)}>
+          Baca selengkapnya
+        </button>
+      ) : null}
+    </article>
+  );
+}
+
+function TestimonialBoard({ stories }) {
+  const [ratings, setRatings] = useState([]);
+
+  useEffect(() => {
+    let ignore = false;
+    loadPublicFeedback()
+      .then((list) => {
+        if (!ignore) {
+          setRatings((Array.isArray(list) ? list : []).filter(
+            (item) => Number(item.service) > 0 || String(item.message || "").trim(),
+          ));
+        }
+      })
+      .catch(() => {
+        if (!ignore) setRatings([]);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
+  const items = [
+    ...ratings.map((item) => ({
+      id: `fb-${item.id || item.createdAt}`,
+      name: maskClientName(item.name) || "Pelanggan",
+      rating: Number(item.service) || 0,
+      message: String(item.message || "").trim(),
+    })),
+    ...stories.map((item) => ({
+      id: `tm-${item.id}`,
+      name: String(item.name || "").trim() || "Pelanggan",
+      rating: Number(item.rating) || 5,
+      message: String(item.message || "").trim(),
+    })),
+  ];
+
+  return (
+    <div className="testimonial-grid" aria-live="polite">
+      {items.length === 0 ? (
+        <p className="testimonial-empty">Belum ada testimoni</p>
+      ) : (
+        items.map((item) => <TestimonialCard key={item.id} item={item} />)
+      )}
+    </div>
+  );
+}
+
 function ReviewCards() {
   const [cards, setCards] = useState([]);
   const [index, setIndex] = useState(0);
@@ -228,8 +307,10 @@ function ReviewCards() {
     loadPublicFeedback()
       .then((list) => {
         if (!ignore) {
-          const named = (Array.isArray(list) ? list : []).filter((item) => String(item.name || "").trim());
-          setCards(named);
+          const visible = (Array.isArray(list) ? list : []).filter(
+            (item) => Number(item.service) > 0 || String(item.message || "").trim(),
+          );
+          setCards(visible);
         }
       })
       .catch(() => {
@@ -258,7 +339,7 @@ function ReviewCards() {
       <div className="review-row">
         {visible.map((card, cardIndex) => {
           const stars = Math.max(0, Math.min(5, Number(card.service) || 0));
-          const client = maskClientName(card.name);
+          const client = maskClientName(card.name) || "Pelanggan";
           return (
             <article className="review-que" key={card.id || cardIndex} aria-live="polite">
               {card.packageName ? <p>{card.packageName}</p> : null}
@@ -267,7 +348,7 @@ function ReviewCards() {
                 <strong aria-label={`${stars} dari 5 bintang`}>{"★".repeat(stars)}{"☆".repeat(5 - stars)}</strong>
               </div>
               {card.message ? <blockquote>{card.message}</blockquote> : null}
-              {client ? <span className="review-name">{client}</span> : null}
+              <span className="review-name">{client}</span>
             </article>
           );
         })}
@@ -307,8 +388,9 @@ export default function App() {
   const [muaAddress, setMuaAddress] = useState("");
   const [muaMap, setMuaMap] = useState("");
   const [botField, setBotField] = useState("");
-  const [receipt, setReceipt] = useState(null);
-  const [codeCopied, setCodeCopied] = useState(false);
+  const [paymentOpen, setPaymentOpen] = useState(false);
+  const [paymentBooking, setPaymentBooking] = useState(null);
+  const [paymentWaMessage, setPaymentWaMessage] = useState("");
   const openedAt = useRef(Date.now());
   const [openFaqs, setOpenFaqs] = useState(() => new Set());
   const [showTop, setShowTop] = useState(false);
@@ -651,26 +733,7 @@ export default function App() {
       });
       const data = await loadAvailability();
       setSchedule(data);
-      const booking = saved?.booking;
-      if (booking?.accessCode) {
-        setReceipt({
-          id: booking.id,
-          code: booking.accessCode,
-          name: booking.name,
-          whatsapp: booking.whatsapp,
-          date: booking.date,
-          startTime: booking.startTime,
-          location: booking.location,
-          packageName: booking.packageName,
-          totalPrice: booking.totalPrice,
-          bookingFee: booking.bookingFee,
-          createdAt: booking.createdAt,
-        });
-        requestAnimationFrame(() => {
-          document.getElementById("booking-invoice")?.scrollIntoView({ block: "center" });
-        });
-      }
-      return booking || true;
+      return saved?.booking || true;
     } catch (reason) {
       setScheduleError(reason.message);
       return false;
@@ -679,11 +742,39 @@ export default function App() {
     }
   }
 
-  async function continueWhatsApp() {
-    const saved = await recordBooking("whatsapp");
-    if (!saved) return;
-    const codeLine = saved.accessCode ? `\n\nKode booking: ${saved.accessCode}\nMasuk di website dengan nomor WhatsApp dan kode ini.` : "";
-    window.open(buildWhatsAppUrl(`${message}${codeLine}`), "_blank", "noopener");
+  async function openPayment() {
+    const saved = await recordBooking("payment");
+    if (!saved || typeof saved === "boolean") return;
+    setPaymentBooking({
+      id: saved.id,
+      name: saved.name,
+      whatsapp: saved.whatsapp,
+      packageName: saved.packageName,
+      totalPrice: saved.totalPrice,
+      bookingFee: saved.bookingFee,
+      includeMua: Boolean(saved.includeMua),
+    });
+    setPaymentWaMessage(message);
+    setPaymentOpen(true);
+  }
+
+  async function completePayment({ bookingFee, proof }) {
+    if (!paymentBooking) throw new Error("Data booking tidak ditemukan.");
+    const login = await loginClient({ phone: paymentBooking.whatsapp, bookingId: paymentBooking.id });
+    const session = {
+      identity: formatPhone(paymentBooking.whatsapp),
+      name: paymentBooking.name || login.name,
+      remember: true,
+      role: "client",
+      bookingId: paymentBooking.id,
+      clientToken: login.token || "",
+    };
+    writeSession(session);
+    await submitClientDp(session, { bookingId: paymentBooking.id, bookingFee, proof });
+    if (paymentWaMessage) {
+      window.open(buildWhatsAppUrl(paymentWaMessage), "_blank", "noopener");
+    }
+    window.location.assign("/akun");
   }
 
   async function copyMessage() {
@@ -784,7 +875,7 @@ export default function App() {
         <section className="booking" id="booking">
           <div className="booking-intro">
             <h2>Form Booking</h2>
-            <p>Isi data di bawah ini. Tombol WhatsApp ada di samping dan aktif setelah data lengkap.</p>
+            <p>Isi data di bawah ini. Setelah lengkap, lanjutkan pembayaran DP lewat QRIS di ringkasan sesi.</p>
           </div>
           <div className="booking-grid">
             <form
@@ -1043,59 +1134,14 @@ export default function App() {
                 </ul>
               </div>
 
-              {receipt ? (
-              <div className="pay-guide">
-                  <article className="invoice-card" id="booking-invoice" aria-label="Invoice booking">
-                    <header>
-                      <div>
-                        <p>Seraye Moments</p>
-                        <h3>Invoice DP</h3>
-                      </div>
-                      <strong>{formatSessionDate(receipt.createdAt)}</strong>
-                    </header>
-                    <dl className="invoice-rows">
-                      {invoiceLines(receipt).map(([label, value]) => (
-                        <div key={label}>
-                          <dt>{label}</dt>
-                          <dd>{value}</dd>
-                        </div>
-                      ))}
-                    </dl>
-                    <div className="invoice-code">
-                      <span>Kode booking</span>
-                      <b>{receipt.code}</b>
-                      <p>Simpan kode ini. Masuk dengan nomor WhatsApp dan kode booking untuk membayar DP. Kode hanya membuka booking ini.</p>
-                    </div>
-                    <div className="invoice-actions">
-                      <button type="button" className="pay-copy" onClick={() => downloadInvoice(receipt)}>Unduh invoice</button>
-                      <button
-                        type="button"
-                        className={codeCopied ? "pay-copy is-copied" : "pay-copy"}
-                        onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(receipt.code);
-                            setCodeCopied(true);
-                          } catch {
-                            setCodeCopied(false);
-                          }
-                        }}
-                      >
-                        {codeCopied ? "Kode tersalin" : "Salin kode"}
-                      </button>
-                      <a href="/masuk">Masuk ke akun</a>
-                    </div>
-                  </article>
-              </div>
-              ) : null}
-
               <label className={attempted && !agreed ? "terms-check is-invalid" : "terms-check"}>
                 <input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} required />
                 Saya telah menyetujui persyaratan dan ketentuan berlaku dari Seraye Moments
               </label>
 
               {canBook ? (
-                <button id="wa-link" className="btn btn-block" type="button" onClick={continueWhatsApp}>
-                  Lanjutkan Booking via WhatsApp
+                <button id="pay-link" className="btn btn-block" type="button" onClick={openPayment} disabled={saving}>
+                  {saving ? "Menyimpan…" : "Lakukan Pembayaran"}
                 </button>
               ) : (
                 <button
@@ -1104,7 +1150,7 @@ export default function App() {
                   onClick={() => setAttempted(true)}
                   disabled={ready && !slot.ok}
                 >
-                  Lanjutkan Booking via WhatsApp
+                  Lakukan Pembayaran
                 </button>
               )}
 
@@ -1153,16 +1199,7 @@ export default function App() {
           <div className="section-head">
             <h2>Testimoni</h2>
           </div>
-          <div className="story-grid">
-            {stories.length === 0 ? <p>Testimoni yang disetujui admin akan tampil di sini.</p> : null}
-            {stories.map((item) => (
-              <article key={item.id}>
-                <strong>{item.name}</strong>
-                <span>{"★".repeat(item.rating)}{"☆".repeat(5 - item.rating)}</span>
-                <p>{item.message}</p>
-              </article>
-            ))}
-          </div>
+          <TestimonialBoard stories={stories} />
           <form
             className="story-form"
             onSubmit={(event) => {
@@ -1269,9 +1306,8 @@ export default function App() {
               </button>
             </header>
             <div className="news-dialog-body">
-              <figure>
+              <figure className="news-dialog-figure">
                 <img src={newsOpen.image} alt="" />
-                <figcaption>{newsOpen.caption} • Seraye Moments</figcaption>
               </figure>
               <div className="news-dialog-copy">
                 <h2>{newsOpen.title}</h2>
@@ -1285,6 +1321,16 @@ export default function App() {
           </article>
         </div>
       ) : null}
+
+      <PaymentModal
+        open={paymentOpen}
+        booking={paymentBooking}
+        onClose={() => {
+          setPaymentOpen(false);
+          setPaymentBooking(null);
+        }}
+        onSubmit={completePayment}
+      />
 
       {muaPrompt && sempurna ? (
         <div className="popup" role="dialog" aria-modal="true" aria-label="Tambah Paket MUA">

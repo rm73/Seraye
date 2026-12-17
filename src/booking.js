@@ -32,6 +32,15 @@ export function sameCode(left, right) {
   return diff === 0 && a.length >= 6;
 }
 
+export function normalizeBookingId(value) {
+  return String(value || "").trim().toUpperCase();
+}
+
+export function isBookingId(value) {
+  const id = normalizeBookingId(value);
+  return id.length >= 12 && /^[0-9A-Z]+$/.test(id);
+}
+
 export function buildBookingId({ date, startTime, code }) {
   const [year, month, day] = date.split("-");
   const start = startTime.slice(0, 5).replace(":", "");
@@ -67,6 +76,7 @@ export function buildWhatsAppMessage({
   total,
   dp,
 }) {
+  const hasMua = Boolean(includeMua || makeupDate || makeupTime || hairStyle || muaAddress || muaMap);
   const lines = [
     `Halo Min, saya sudah booking atas nama ${name.trim()} dengan detail pemesanan seperti berikut.`,
     "",
@@ -75,23 +85,33 @@ export function buildWhatsAppMessage({
     includeMua ? "Include Paket MUA" : "",
     extraPhotos ? `Add-on edit foto: ${extraPhotos} foto (${rupiah(extraPhotoFee)})` : "",
     `Titik Lokasi: ${location.trim() || "-"}`,
-    makeupDate ? `Tanggal make up: ${makeupDate}` : "",
-    makeupTime ? `Jam make up: ${makeupTime}` : "",
-    hairStyle ? `Hijabdo/Hairdo: ${hairStyle}` : "",
-    muaAddress ? `Alamat lengkap MUA: ${muaAddress}` : "",
-    muaMap ? `Google Maps: ${muaMap}` : "",
+  ];
+  if (hasMua) {
+    lines.push(
+      "",
+      "Info MUA-----------------------------------------------------------------",
+      makeupDate ? `Tanggal make up: ${makeupDate}` : "",
+      makeupTime ? `Jam make up: ${makeupTime}` : "",
+      hairStyle ? `Hijabdo/Hairdo: ${hairStyle}` : "",
+      muaAddress ? `Alamat lengkap MUA: ${muaAddress}` : "",
+      muaMap ? `Google Maps: ${muaMap}` : "",
+      "---------------------------------------------------------------------------",
+    );
+  }
+  lines.push(
     `Pesan: ${notes.trim() || "-"}`,
     total ? `Total: ${rupiah(total)}` : "",
     dp ? `DP: ${rupiah(dp)}` : "",
     "",
     "Jika ada kendala dalam pembokingan bisa menghubungi admin.",
     "Ditunggu konfirmasi lebih lanjutnya, Min.",
-  ];
-  return lines.filter((line, index) => line !== "" || lines[index - 1] !== "").join("\n");
+  );
+  return lines.filter((line) => line !== "").join("\n");
 }
 
-export function buildWhatsAppUrl(message) {
-  const digits = SERAYE_WHATSAPP.replace(/\D/g, "");
+export function buildWhatsAppUrl(message, phone = SERAYE_WHATSAPP) {
+  let digits = String(phone || SERAYE_WHATSAPP).replace(/\D/g, "");
+  if (digits.startsWith("0")) digits = `62${digits.slice(1)}`;
   const text = encodeURIComponent(message);
   if (!digits) return `https://api.whatsapp.com/send?text=${text}`;
   return `https://wa.me/${digits}?text=${text}`;

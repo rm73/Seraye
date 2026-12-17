@@ -21,5 +21,7 @@ rmSync(out, { recursive: true, force: true });
 cpSync(path.join(root, "dist"), out, { recursive: true });
 cpSync(path.join(root, "cpanel", "api"), path.join(out, "api"), { recursive: true });
 cpSync(path.join(root, "public", ".htaccess"), path.join(out, ".htaccess"));
+cpSync(path.join(root, "cpanel", "schema.sql"), path.join(out, "schema.sql"));
+cpSync(path.join(root, "cpanel", "seed-seraye-fotographer.sql"), path.join(out, "seed-seraye-fotographer.sql"));
 
 console.log("Folder hosting siap diunggah ke public_html.");

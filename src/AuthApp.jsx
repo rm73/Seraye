@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { loginClient, loginStaff, setPhotoToken } from "./api";
 import { findAccount } from "./admin/store";
+import { isBookingId } from "./booking";
 import { displayName, formatPhone, isPhone, writeSession } from "./session";
 
 // Halaman akun klien. Backend akun belum ada.
@@ -9,7 +10,7 @@ import { displayName, formatPhone, isPhone, writeSession } from "./session";
 
 const logoSrc = "/assets/logo%20seraye%20moments%20-%20Gold%20(1).png";
 const PENDING_NOTE =
-  "Data sudah sesuai, tetapi layanan akun klien belum aktif. Untuk saat ini kamu tetap bisa booking langsung tanpa akun.";
+  "Akun klien dibuat otomatis setelah pembayaran DP pertama. Masuk dengan nomor WhatsApp dan ID Pemesanan dari invoice.";
 const RESET_NOTE =
   "Kata sandi fotografer diganti oleh admin di kelola akun. Form ini tidak menyimpan sandi baru.";
 
@@ -98,7 +99,7 @@ function clearLoginFail() {
 
 export function LoginApp() {
   const [phone, setPhone] = useState("");
-  const [code, setCode] = useState("");
+  const [bookingId, setBookingId] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(false);
   const [attempted, setAttempted] = useState(false);
@@ -106,7 +107,7 @@ export function LoginApp() {
   const [busy, setBusy] = useState(false);
 
   const phoneOk = isPhone(phone);
-  const codeOk = code.trim().length >= 6;
+  const bookingIdOk = isBookingId(bookingId);
   const photographerLogin = password.length > 0;
   const passwordOk = password.length >= 8;
 
@@ -118,13 +119,13 @@ export function LoginApp() {
       setError("Terlalu banyak percobaan. Coba lagi beberapa menit lagi.");
       return;
     }
-    if (!phoneOk || (photographerLogin ? !passwordOk : !codeOk)) return;
+    if (!phoneOk || (photographerLogin ? !passwordOk : !bookingIdOk)) return;
     setBusy(true);
     try {
       if (photographerLogin) {
         const result = await loginStaff({ phone, password });
         if (result.role !== "photographer") {
-          setError("Masuk klien memakai nomor WhatsApp dan kode booking, bukan kata sandi.");
+          setError("Masuk klien memakai nomor WhatsApp dan ID Pemesanan, bukan kata sandi.");
           setBusy(false);
           return;
         }
@@ -140,7 +141,7 @@ export function LoginApp() {
         window.location.assign("/fotografer");
         return;
       }
-      const result = await loginClient({ phone, code });
+      const result = await loginClient({ phone, bookingId });
       clearLoginFail();
       writeSession({
         identity: formatPhone(phone),
@@ -148,7 +149,6 @@ export function LoginApp() {
         remember,
         role: "client",
         bookingId: result.bookingId,
-        gate: code.trim().toUpperCase(),
         clientToken: result.token || "",
       });
       window.location.assign("/akun");
@@ -160,7 +160,7 @@ export function LoginApp() {
         return;
       }
       noteLoginFail();
-      setError(reason.message || "Nomor WhatsApp atau kode booking tidak cocok.");
+      setError(reason.message || "Nomor WhatsApp atau ID Pemesanan tidak cocok.");
       setBusy(false);
     }
   }
@@ -169,7 +169,7 @@ export function LoginApp() {
     <AuthShell
       title="Masuk Klien"
       titleClass="is-login"
-      lead="Klien masuk dengan nomor WhatsApp dan kode booking. Fotografer memakai kata sandi yang diatur admin."
+      lead="Klien masuk dengan nomor WhatsApp dan ID Pemesanan. Satu nomor bisa melihat semua booking yang pernah dipesan. Fotografer memakai kata sandi admin."
       footer={
         <>
           Belum punya akun? <a href="/daftar">Daftar di sini <Asset name="arrow-gold" width="9.33333" height="9.33333" /></a>
@@ -195,20 +195,21 @@ export function LoginApp() {
           {attempted && !phoneOk ? <p className="auth-error">Masukkan nomor WhatsApp yang aktif.</p> : null}
         </div>
         <div className="auth-field">
-          <label htmlFor="auth-code">
-            Kode booking <span className="is-alert" aria-hidden="true">*</span>
+          <label htmlFor="auth-booking-id">
+            ID Pemesanan <span className="is-alert" aria-hidden="true">*</span>
           </label>
-          <div className={attempted && !photographerLogin && !codeOk ? "auth-input is-invalid" : "auth-input"}>
+          <div className={attempted && !photographerLogin && !bookingIdOk ? "auth-input is-invalid" : "auth-input"}>
             <Asset name="lock" width="13.3333" height="17.5" />
             <input
-              id="auth-code"
-              value={code}
-              onChange={(event) => setCode(event.target.value.toUpperCase())}
-              placeholder="Kode dari setelah pembayaran"
-              autoComplete="one-time-code"
+              id="auth-booking-id"
+              value={bookingId}
+              onChange={(event) => setBookingId(event.target.value.toUpperCase())}
+              placeholder="Contoh: 291120260241SKJP"
+              autoComplete="off"
+              spellCheck={false}
             />
           </div>
-          {attempted && !photographerLogin && !codeOk ? <p className="auth-error">Masukkan kode booking.</p> : null}
+          {attempted && !photographerLogin && !bookingIdOk ? <p className="auth-error">Masukkan ID Pemesanan yang valid.</p> : null}
         </div>
         <PasswordField
           id="auth-password"

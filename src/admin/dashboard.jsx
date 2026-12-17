@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
+import { DRIVE_FOLDER_URL } from "../accountData";
 import { isActiveWhatsApp } from "../booking";
 import { fullIntervals, photographerLabel } from "../schedule";
 import { readPhotoMeta, savePhotoMeta } from "./store";
@@ -39,6 +40,37 @@ function dayTone(stamp, bookings, blocks, photographers, selected) {
   return "";
 }
 
+function CentralDriveCard({ url, onSave }) {
+  const [draft, setDraft] = useState(url || DRIVE_FOLDER_URL);
+  const [saved, setSaved] = useState(false);
+  useEffect(() => {
+    setDraft(url || DRIVE_FOLDER_URL);
+  }, [url]);
+  return (
+    <section className="v2-card">
+      <header className="v2-card-head">
+        <h2>Google Drive terpusat</h2>
+        <p>Hanya admin yang mengatur folder ini. Fotografer membuka tautan yang sama saat mengunggah raw dan hasil edit.</p>
+      </header>
+      <label className="v2-solo">
+        Tautan folder Drive
+        <input value={draft} onChange={(event) => { setDraft(event.target.value); setSaved(false); }} placeholder="https://drive.google.com/drive/folders/..." />
+      </label>
+      <button
+        type="button"
+        className="v2-btn v2-btn-forest"
+        onClick={async () => {
+          await onSave?.(draft.trim());
+          setSaved(true);
+        }}
+      >
+        Simpan Drive terpusat
+      </button>
+      {saved ? <p className="v2-notice">Tautan Drive tersimpan untuk semua fotografer.</p> : null}
+    </section>
+  );
+}
+
 export function DashboardPage({
   schedule,
   onSaveBlock,
@@ -46,6 +78,7 @@ export function DashboardPage({
   onSavePhotographer,
   onDeletePhotographer,
   onEditBooking,
+  onSaveCentralDrive,
   blockForm,
   setBlockForm,
 }) {
@@ -88,6 +121,7 @@ export function DashboardPage({
 
   return (
     <div className="v2-stack">
+      <CentralDriveCard url={schedule.centralDriveUrl} onSave={onSaveCentralDrive} />
       <section className="v2-stats">
         <article>
           <p>Total klien terdaftar</p>
@@ -108,17 +142,6 @@ export function DashboardPage({
           <i><Icon name="calendar" /></i>
         </article>
       </section>
-      <section className="v2-card month-totals">
-        <h2>Histori booking per bulan</h2>
-        {[...schedule.bookings.reduce((map, booking) => {
-          const key = String(booking.createdAt || booking.date || "").slice(0, 7);
-          if (/^\d{4}-\d{2}$/.test(key)) map.set(key, (map.get(key) || 0) + 1);
-          return map;
-        }, new Map()).entries()].sort((a, b) => b[0].localeCompare(a[0])).map(([key, count]) => (
-          <p key={key}><strong>{count}</strong> booking · {key}</p>
-        ))}
-      </section>
-
       <section className="v2-card v2-calendar">
         <header className="v2-cal-head">
           <div>

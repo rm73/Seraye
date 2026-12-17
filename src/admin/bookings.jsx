@@ -4,6 +4,7 @@ import { PHOTO_ADDON } from "../data";
 import { readPaymentProof } from "../paymentProofs";
 import { addMinutes, packageMinutes, takenPhotographers } from "../schedule";
 import { readCatalogPackages, stageFrom } from "./store";
+import { drivePhotoSrc } from "../accountData";
 import { ConfirmDialog, formatLong, Icon, Modal, whatsAppLink } from "./ui";
 
 function packageOptions() {
@@ -60,7 +61,7 @@ export function BookingsPage({ schedule, onSave, onDelete, onSaveMock, onDeleteM
           <input type="date" value={filterDate} onChange={(event) => setFilterDate(event.target.value)} />
         </label>
         <button type="button" className="v2-btn v2-btn-line" onClick={() => setFilterDate("")}>Lihat semua</button>
-        <button type="button" className="v2-btn v2-btn-line" onClick={() => { setError(""); setMockDraft({ name: "", whatsapp: "", packageId: options[0]?.id || "sekejap", location: "", notes: "", date: "", startTime: "", extraPhotos: 0, makeupDate: "", makeupTime: "", hairStyle: "", muaAddress: "", muaMap: "" }); }}>
+        <button type="button" className="v2-btn v2-btn-line" onClick={() => { setError(""); setMockDraft({ name: "", whatsapp: "", packageId: options[0]?.id || "sekejap", location: "", notes: "", date: "", startTime: "", extraPhotos: 0, includeMua: false, makeupDate: "", makeupTime: "", hairStyle: "", muaAddress: "", muaMap: "" }); }}>
           Tambah mock customer
         </button>
       </div>
@@ -182,15 +183,22 @@ export function BookingsPage({ schedule, onSave, onDelete, onSaveMock, onDeleteM
               </select>
             </label>
             <label>Add-on foto<input type="number" min="0" value={Number(mockDraft.extraPhotos) || 0} onChange={(event) => setMockDraft({ ...mockDraft, extraPhotos: Number(event.target.value) || 0 })} /></label>
-            <label className="is-wide">Lokasi fotografer<input value={mockDraft.location} onChange={(event) => setMockDraft({ ...mockDraft, location: event.target.value })} /></label>
-            {mockDraft.packageId === "sempurna" ? (
-              <>
-                <label>Tanggal makeup<input type="date" value={mockDraft.makeupDate || ""} onChange={(event) => setMockDraft({ ...mockDraft, makeupDate: event.target.value })} /></label>
-                <label>Estimasi jam makeup<input type="time" value={mockDraft.makeupTime || ""} onChange={(event) => setMockDraft({ ...mockDraft, makeupTime: event.target.value })} /></label>
-                <label>Hijabdo/Hairdo<input value={mockDraft.hairStyle || ""} onChange={(event) => setMockDraft({ ...mockDraft, hairStyle: event.target.value })} /></label>
-                <label className="is-wide">Lokasi MUA<input value={mockDraft.muaAddress || ""} onChange={(event) => setMockDraft({ ...mockDraft, muaAddress: event.target.value })} /></label>
-              </>
-            ) : null}
+            <label className="is-wide">Titik lokasi fotografer<input value={mockDraft.location} onChange={(event) => setMockDraft({ ...mockDraft, location: event.target.value })} placeholder="Gerbang kampus / outdoor" /></label>
+            {(() => {
+              const pack = options.find((item) => item.id === mockDraft.packageId);
+              const showMua = pack?.includesMua || pack?.muaAddon || mockDraft.packageId === "sempurna";
+              if (!showMua) return null;
+              return (
+                <div className="v2-role-split is-wide">
+                  <p className="v2-kicker">Info MUA (satu ID pemesanan dengan fotografer)</p>
+                  <label>Tanggal makeup<input type="date" value={mockDraft.makeupDate || ""} onChange={(event) => setMockDraft({ ...mockDraft, makeupDate: event.target.value })} /></label>
+                  <label>Estimasi jam makeup<input type="time" value={mockDraft.makeupTime || ""} onChange={(event) => setMockDraft({ ...mockDraft, makeupTime: event.target.value })} /></label>
+                  <label>Hijabdo/Hairdo<input value={mockDraft.hairStyle || ""} onChange={(event) => setMockDraft({ ...mockDraft, hairStyle: event.target.value })} /></label>
+                  <label className="is-wide">Alamat lengkap MUA<input value={mockDraft.muaAddress || ""} onChange={(event) => setMockDraft({ ...mockDraft, muaAddress: event.target.value })} /></label>
+                  <label className="is-wide">Google Maps MUA<input value={mockDraft.muaMap || ""} onChange={(event) => setMockDraft({ ...mockDraft, muaMap: event.target.value })} placeholder="https://maps.app.goo.gl/..." /></label>
+                </div>
+              );
+            })()}
             <label className="is-wide">Catatan<textarea rows={3} value={mockDraft.notes} onChange={(event) => setMockDraft({ ...mockDraft, notes: event.target.value })} /></label>
           </div>
           {error ? <p className="v2-error">{error}</p> : null}
@@ -252,6 +260,8 @@ function BookingCard({ booking, photographers, bookings, duplicateFlag = "", sta
   const muaChat = buildWhatsAppUrl(
     `Halo, lokasi makeup untuk ${booking.name}: ${booking.muaAddress || "-"}, estimasi jam makeup ${booking.makeupTime || "-"}.`,
   );
+  const previews = Array.isArray(booking.photos) ? booking.photos.filter((photo) => photo?.src || photo?.id).slice(0, 6) : [];
+
   return (
     <article className="v2-booking">
       {duplicateFlag === "latest" ? <p className="admin-dup is-latest">Data terbaru — duplikat lain bisa dihapus manual</p> : null}
@@ -289,6 +299,15 @@ function BookingCard({ booking, photographers, bookings, duplicateFlag = "", sta
           ) : null}
         </div>
       </div>
+      {previews.length ? (
+        <div className="v2-booking-previews" aria-label="Pratinjau foto terunggah">
+          {previews.map((photo) => (
+            <a key={photo.id} href={photo.src || drivePhotoSrc(photo.id, 1600)} target="_blank" rel="noreferrer">
+              <img src={photo.src || drivePhotoSrc(photo.id, 320)} alt={photo.name || booking.name} loading="lazy" />
+            </a>
+          ))}
+        </div>
+      ) : null}
       <div className="v2-card-actions">
         <label>
           Status bayar
@@ -296,10 +315,11 @@ function BookingCard({ booking, photographers, bookings, duplicateFlag = "", sta
             <option value="belum">Belum bayar</option>
             <option value="dp">DP</option>
             <option value="pelunasan">Pelunasan</option>
+            <option value="cancel">Cancel</option>
           </select>
         </label>
         {proof ? <p className="v2-hint">Status DP mengikuti bukti pembayaran yang sudah diunggah.</p> : null}
-        <button type="button" className="v2-btn v2-btn-forest" disabled={!onStage || stage >= 5} onClick={() => onStage?.(booking.id, Math.min(5, stage + 1))}>
+        <button type="button" className="v2-btn v2-btn-forest" disabled={!onStage || stage >= 9} onClick={() => onStage?.(booking.id, Math.min(9, stage + 1))}>
           Update progres
         </button>
         <label>
@@ -381,6 +401,14 @@ function BookingEditor({ draft, bookings, photographers, options, error, onChang
             <option value="belum">Belum bayar</option>
             <option value="dp">DP (Uang Muka Diterima)</option>
             <option value="pelunasan">Pelunasan</option>
+            <option value="cancel">Cancel</option>
+          </select>
+        </label>
+        <label>
+          Status riwayat bulanan
+          <select value={draft.ledgerStatus || ""} onChange={(event) => onChange("ledgerStatus", event.target.value)}>
+            <option value="">Otomatis (DP/Lunas/Selesai)</option>
+            <option value="cancel">Cancel (edit manual)</option>
           </select>
         </label>
         <label>
@@ -395,8 +423,15 @@ function BookingEditor({ draft, bookings, photographers, options, error, onChang
           </select>
         </label>
         <label className="is-wide">
-          Tautan Google Drive
+          Tautan Google Drive (hasil final klien)
           <input value={draft.driveUrl || ""} onChange={(event) => onChange("driveUrl", event.target.value)} placeholder="Hanya admin yang menempelkan tautan Drive" />
+        </label>
+        <label className="is-wide">
+          Kode akses galeri klien
+          <input value={draft.accessCode || ""} readOnly />
+          <small>
+            Bagikan ke klien: <a href={`/akses?kode=${encodeURIComponent(draft.accessCode || "")}`} target="_blank" rel="noreferrer">/akses?kode={draft.accessCode}</a>
+          </small>
         </label>
         <label className="is-wide">
           Catatan Khusus Klien

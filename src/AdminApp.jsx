@@ -15,20 +15,27 @@ import {
   saveAdminPhotographer,
   saveProgress,
   saveServerAccounts,
+  saveCentralDrive,
+  loadAdminInbox,
+  postWorkflowAction,
+  reviewPayment,
   setAdminToken,
 } from "./api";
+import { hydrateWorkflowFromServer, mergeServerProgress } from "./workflow";
 import { deleteTestimonial, readTestimonials, saveTestimonial } from "./testimonials";
 import { normalizePhotographers } from "./schedule";
 import { BookingsPage } from "./admin/bookings";
 import { CatalogPage, CurationPage, FaqPage, NewsPage, PortfolioPage, UsersPage } from "./admin/content";
 import { DashboardPage } from "./admin/dashboard";
 import { OrdersPage } from "./admin/orders";
+import { PaymentsPage } from "./admin/payments";
 import { markAdminOnline, readAccounts, saveAccounts } from "./admin/store";
 import { Icon } from "./admin/ui";
 
 const NAV = [
   ["dashboard", "Dashboard & Jadwal", "calendar"],
   ["bookings", "Booking List", "list"],
+  ["payments", "Verifikasi Pembayaran", "check"],
   ["orders", "Track Order", "truck"],
   ["users", "Kelola Akun Pengguna", "users"],
   ["catalog", "Kelola Katalog", "camera"],
@@ -156,6 +163,9 @@ export default function AdminApp() {
     photographers: [],
     mocks: [],
     progress: {},
+    workflow: {},
+    paymentLedger: {},
+    centralDriveUrl: "",
     feedback: [],
   });
   const [page, setPage] = useState("dashboard");
@@ -164,18 +174,24 @@ export default function AdminApp() {
   const [notice, setNotice] = useState("");
   const [blockForm, setBlockForm] = useState({ startDate: "", endDate: "", startTime: "", endTime: "", reason: "" });
   const [editRequest, setEditRequest] = useState(null);
+  const [inboxCount, setInboxCount] = useState(0);
   const [accountStamp, setAccountStamp] = useState(0);
   const hydrated = useRef(false);
   const lastError = useRef("");
 
   async function refresh() {
     const data = await loadAdminSchedule();
+    if (data.workflow) hydrateWorkflowFromServer(data.workflow);
+    if (data.progress) mergeServerProgress(data.progress);
     setSchedule({
       bookings: data.bookings || [],
       blocks: data.blocks || [],
       photographers: normalizePhotographers(data.photographers),
       mocks: Array.isArray(data.mocks) ? data.mocks : [],
       progress: data.progress && typeof data.progress === "object" ? data.progress : {},
+      workflow: data.workflow && typeof data.workflow === "object" ? data.workflow : {},
+      paymentLedger: data.paymentLedger && typeof data.paymentLedger === "object" ? data.paymentLedger : {},
+      centralDriveUrl: data.centralDriveUrl || "",
       feedback: Array.isArray(data.feedback) ? data.feedback : undefined,
     });
     if (!hydrated.current) {
@@ -258,6 +274,19 @@ export default function AdminApp() {
     return savedId;
   }
 
+  useEffect(() => {
+    if (!authed) return undefined;
+    let ignore = false;
+    loadAdminInbox()
+      .then((data) => {
+        if (!ignore) setInboxCount((data.inbox || []).length);
+      })
+      .catch(() => {});
+    return () => {
+      ignore = true;
+    };
+  }, [authed, notice, page]);
+
   if (!authed) return <Login onSuccess={() => setAuthed(true)} />;
 
   const reviews = useMemo(
@@ -286,6 +315,11 @@ export default function AdminApp() {
         </header>
         {error ? <p className="v2-error">{error}</p> : null}
         {notice ? <p className="v2-notice">{notice}</p> : null}
+        {inboxCount ? (
+          <p className="v2-notice">
+            {inboxCount} notifikasi baru (retouch / edit klien). Cek menu Kurasi & Revisi Klien.
+          </p>
+        ) : null}
         {page === "dashboard" ? (
           <DashboardPage
             schedule={schedule}
@@ -302,6 +336,7 @@ export default function AdminApp() {
               setEditRequest(booking);
               setPage("bookings");
             }}
+            onSaveCentralDrive={(url) => run(() => saveCentralDrive(url), "Google Drive terpusat disimpan.")}
           />
         ) : null}
         {page === "bookings" ? (
@@ -318,8 +353,25 @@ export default function AdminApp() {
             onStage={(id, stage) => run(() => saveProgress(id, stage), "Progres diperbarui.")}
           />
         ) : null}
+        {page === "payments" ? (
+          <PaymentsPage
+            schedule={schedule}
+            onReview={(body) => run(() => reviewPayment(body), body.action === "terima" ? "Pembayaran diterima." : "Pembayaran ditolak.")}
+          />
+        ) : null}
         {page === "orders" ? (
-          <OrdersPage schedule={schedule} onStage={(id, stage) => run(() => saveProgress(id, stage), "Progres diperbarui.")} />
+          <OrdersPage
+            schedule={schedule}
+            onStage={(id, stage) => run(() => saveProgress(id, stage), "Progres diperbarui.")}
+            onDeleteMonth={(key) => run(async () => {
+              const ids = schedule.bookings
+                .filter((booking) => key === "__all__" || String(booking.createdAt || booking.date || "").startsWith(key))
+                .map((booking) => booking.id);
+              for (const id of ids) {
+                await deleteAdminBooking(id);
+              }
+            }, key === "__all__" ? "Semua booking dihapus." : "Riwayat bulan dihapus.")}
+          />
         ) : null}
         {page === "users" ? (
           <UsersPage
@@ -334,7 +386,13 @@ export default function AdminApp() {
         {page === "catalog" ? <CatalogPage /> : null}
         {page === "portfolio" ? <PortfolioPage /> : null}
         {page === "faq" ? <FaqPage /> : null}
-        {page === "curation" ? <CurationPage schedule={schedule} /> : null}
+        {page === "curation" ? (
+          <CurationPage
+            schedule={schedule}
+            onStage={(id, stage) => run(() => saveProgress(id, stage), "Progres diperbarui.")}
+            onWorkflow={(body) => run(() => postWorkflowAction(body), "Kurasi diperbarui.")}
+          />
+        ) : null}
         {page === "news" ? <NewsPage /> : null}
         {page === "testimonials" ? <TestimonialsPage reviews={reviews} onFeature={(item) => run(async () => {
           await featureFeedback(item.id, !item.featured);

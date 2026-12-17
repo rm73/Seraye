@@ -83,7 +83,9 @@ export const clientBookings = [
 export const HISTORY_DAYS = 21;
 
 export function editLimit(booking) {
-  return booking.editedPhotos + booking.addons;
+  const base = Number(booking.editedPhotos) || 0;
+  const addons = Number(booking.addons ?? booking.extraPhotos) || 0;
+  return (base || 25) + addons;
 }
 
 export function historyDeadline(booking) {

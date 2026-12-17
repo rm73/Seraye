@@ -79,11 +79,11 @@ export function invoiceDocument(receipt) {
     <h1>Invoice DP</h1>
     <table>${rows}</table>
     <section class="code">
-      <p>Kode booking</p>
-      <b>${escapeHtml(receipt.code)}</b>
-      <p>Masuk di halaman Masuk dengan nomor WhatsApp dan kode ini. Kode hanya membuka booking ini.</p>
+      <p>ID Pemesanan</p>
+      <b>${escapeHtml(receipt.id)}</b>
+      <p>Masuk di halaman Masuk dengan nomor WhatsApp dan ID ini. Satu nomor bisa melihat semua booking yang pernah dipesan.</p>
     </section>
-    <p class="note">Masuk dengan nomor WhatsApp dan kode booking untuk membayar DP. Foto serta tautan drive akan tersedia di akun setelah hasil sesi siap.</p>
+    <p class="note">Foto serta tautan drive akan tersedia di akun setelah hasil sesi siap.</p>
   </main>
 </body>
 </html>`;

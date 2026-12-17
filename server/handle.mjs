@@ -11,9 +11,75 @@ import {
   slotStatus,
   takenPhotographers,
 } from "../src/schedule.js";
+import { DRIVE_FOLDER_URL } from "../src/accountData.js";
+import { drivePhotoSrc, drivePhotos } from "../src/accountData.js";
+import { bookingSnapshot } from "../src/bookingMeta.js";
+import { applyClientPicks, emptyWorkflowEntry, workflowEntry } from "../src/orderFlow.js";
+import { normalizeStage } from "../src/workflow.js";
+import {
+  applyPaymentAutomation,
+  paymentMap,
+  reviewSubmission,
+  sanitizeBookingForClient,
+  submitDp,
+  submitSettlementWithProof,
+} from "./paymentLedger.mjs";
+import { ledgerFor } from "../src/payments.js";
+import { mimeFromName, readProofFile } from "./paymentProofs.mjs";
 import { readState, storageInfo, updateState } from "./store.mjs";
 
 const TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+const MAX_REVISION_ROUNDS = 3;
+
+function defaultCentralDrive(state) {
+  return cleanText(state?.centralDriveUrl, 400) || DRIVE_FOLDER_URL;
+}
+
+function pushArchive(state, existing) {
+  if (!existing) return state;
+  const archives = { ...(state.bookingArchives || {}) };
+  const list = Array.isArray(archives[existing.id]) ? archives[existing.id].slice() : [];
+  list.push({ at: new Date().toISOString(), booking: { ...existing } });
+  archives[existing.id] = list.slice(-30);
+  return { ...state, bookingArchives: archives };
+}
+
+function pushInbox(state, entry) {
+  const inbox = Array.isArray(state.adminInbox) ? state.adminInbox.slice() : [];
+  inbox.unshift({ id: `in-${Date.now()}`, at: new Date().toISOString(), ...entry });
+  return { ...state, adminInbox: inbox.slice(0, 100) };
+}
+
+function readFlow(state, bookingId) {
+  return workflowEntry(state.workflow, bookingId);
+}
+
+function writeFlow(state, bookingId, patch) {
+  const workflow = { ...(state.workflow || {}) };
+  const current = readFlow(state, bookingId);
+  workflow[bookingId] = {
+    ...current,
+    ...patch,
+    marks: patch.marks ? { ...current.marks, ...patch.marks } : current.marks,
+    history: patch.history ? patch.history : current.history,
+  };
+  return { ...state, workflow };
+}
+
+function appendFlowHistory(state, bookingId, stage, by, note = "") {
+  const flow = readFlow(state, bookingId);
+  const entry = { stage: normalizeStage(stage), at: new Date().toISOString(), by, note: String(note || "").trim() };
+  return writeFlow(state, bookingId, { history: flow.history.concat(entry) });
+}
+
+function setProgress(state, bookingId, stage, by = "admin", note = "") {
+  const next = normalizeStage(stage);
+  let patched = appendFlowHistory(state, bookingId, next, by, note);
+  return {
+    ...patched,
+    progress: { ...(patched.progress || {}), [bookingId]: next },
+  };
+}
 
 function adminPassword() {
   if (process.env.ADMIN_PASSWORD) return process.env.ADMIN_PASSWORD;
@@ -327,17 +393,27 @@ async function handleClientBooking(req, res) {
     const record = buildRecord(body, existing);
     assertSlot(state, record);
     record.photographer = assignPhotographer(state, record, "", true);
-    return saveBooking(state, record);
+    const withBooking = saveBooking(state, record);
+    return {
+      ...withBooking,
+      progress: { ...(withBooking.progress || {}), [record.id]: 1 },
+    };
   });
   const saved = next.bookings.find((item) => item.id === cleanText(body.id, 40));
-  return send(res, 200, { booking: saved });
+  return send(res, 200, { booking: saved, progress: next.progress });
 }
 
 async function handleAdminSchedule(req, res) {
   if (!isAdmin(req)) return send(res, 401, { message: "Sesi admin berakhir. Masuk lagi." });
   if (req.method !== "GET") return send(res, 405, { message: "Metode tidak didukung." });
-  const state = await readState();
-  return send(res, 200, { ...state, ...storageInfo() });
+  const state = await updateState((current) => applyPaymentAutomation(current));
+  return send(res, 200, {
+    ...state,
+    centralDriveUrl: defaultCentralDrive(state),
+    workflow: state.workflow || {},
+    paymentLedger: paymentMap(state),
+    ...storageInfo(),
+  });
 }
 
 async function handleAdminBookings(req, res) {
@@ -359,7 +435,11 @@ async function handleAdminBookings(req, res) {
       record.photographer = assignPhotographer(state, record, cleanText(body.photographer, 8).toUpperCase(), false);
       record.source = existing?.source || "admin";
       savedId = record.id;
-      const withBooking = saveBooking(state, record);
+      let base = state;
+      if (existing && bookingSnapshot(existing) !== bookingSnapshot(record)) {
+        base = pushArchive(state, existing);
+      }
+      const withBooking = saveBooking(base, record);
       const mockId = cleanText(body.mockId, 40);
       if (!mockId) return withBooking;
       return {
@@ -676,12 +756,13 @@ function photographerBooking(booking) {
     location: booking.location,
     notes: booking.notes,
     extraPhotos: booking.extraPhotos,
+    editedPhotos: Number(booking.editedPhotos) || 0,
     includeMua: booking.includeMua,
     makeupDate: booking.makeupDate,
     makeupTime: booking.makeupTime,
     photographer: booking.photographer,
     createdAt: booking.createdAt,
-    whatsapp: booking.whatsapp || "",
+    sortOrder: booking.sortOrder,
     driveUrl: booking.driveUrl || "",
     photos: Array.isArray(booking.photos)
       ? booking.photos.slice(0, 80).map((photo) => ({
@@ -696,17 +777,32 @@ function photographerBooking(booking) {
 
 const clientAttempts = new Map();
 
+function ensureClientAccount(state, phone, name) {
+  const key = phoneKey(phone);
+  const accounts = Array.isArray(state.accounts) ? state.accounts.slice() : [];
+  if (accounts.some((item) => item.role === "client" && phoneKey(item.phone) === key)) return state;
+  const digits = key.startsWith("62") ? `0${key.slice(2)}` : phone;
+  accounts.push({
+    id: `client-${key}`,
+    role: "client",
+    name: cleanText(name, 120) || "Klien Seraye",
+    phone: digits,
+    createdAt: new Date().toISOString(),
+  });
+  return { ...state, accounts };
+}
+
 async function handleClientLogin(req, res) {
   if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
   const body = await readBody(req);
   const phone = phoneKey(body.phone);
-  const code = cleanText(body.code, 12);
+  const bookingId = cleanText(body.bookingId || body.code, 40).toUpperCase();
   const bucket = clientAttempts.get(phone) || { n: 0, until: 0 };
   if (Date.now() < bucket.until) {
     return send(res, 429, { message: "Terlalu banyak percobaan. Coba lagi beberapa menit lagi." });
   }
   const state = await readState();
-  const booking = (state.bookings || []).find((item) => phoneKey(item.whatsapp) === phone && sameCode(item.accessCode, code));
+  const booking = (state.bookings || []).find((item) => phoneKey(item.whatsapp) === phone && item.id.toUpperCase() === bookingId);
   if (!booking) {
     bucket.n += 1;
     if (bucket.n >= 5) {
@@ -714,7 +810,7 @@ async function handleClientLogin(req, res) {
       bucket.n = 0;
     }
     clientAttempts.set(phone, bucket);
-    return send(res, 401, { message: "Nomor WhatsApp atau kode booking tidak cocok." });
+    return send(res, 401, { message: "Nomor WhatsApp atau ID Pemesanan tidak cocok." });
   }
   clientAttempts.delete(phone);
   return send(res, 200, {
@@ -727,34 +823,127 @@ async function handleClientLogin(req, res) {
 async function handleClientDp(req, res) {
   if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
   const token = readToken(req);
-  if (token?.role !== "client" || !token.bookingId) return send(res, 401, { message: "Sesi klien berakhir. Masuk lagi." });
+  if (token?.role !== "client" || !token.phone) return send(res, 401, { message: "Sesi klien berakhir. Masuk lagi." });
   const body = await readBody(req);
-  const next = await updateState((state) => {
-    const booking = (state.bookings || []).find((item) => item.id === token.bookingId && phoneKey(item.whatsapp) === token.phone);
+  const bookingId = cleanText(body.bookingId || token.bookingId, 40);
+  let savedId = "";
+  const next = await updateState(async (state) => {
+    const booking = (state.bookings || []).find((item) => item.id === bookingId && phoneKey(item.whatsapp) === token.phone);
     if (!booking) throw Object.assign(new Error("Booking tidak ditemukan."), { status: 404 });
-    const selected = packages.find((item) => item.id === booking.packageId);
-    const record = {
-      ...booking,
-      bookingFee: clampBookingFee(booking.totalPrice, selected?.includesMua, body.bookingFee),
-      paymentStatus: "dp",
-    };
-    return saveBooking(state, record);
+    savedId = booking.id;
+    let patched = await submitDp(state, booking, body, packages);
+    patched = ensureClientAccount(patched, booking.whatsapp, booking.name);
+    return patched;
   });
-  const saved = next.bookings.find((item) => item.id === token.bookingId);
-  return send(res, 200, { booking: saved });
+  const booking = next.bookings.find((item) => item.id === savedId);
+  const payload = sanitizeBookingForClient(next, booking);
+  return send(res, 200, { ...payload, stage: Number(next.progress?.[savedId]) || 1 });
+}
+
+async function handleClientSettlement(req, res) {
+  if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
+  const token = readToken(req);
+  if (token?.role !== "client" || !token.phone) return send(res, 401, { message: "Sesi klien berakhir. Masuk lagi." });
+  const body = await readBody(req);
+  const bookingId = cleanText(body.bookingId || token.bookingId, 40);
+  let savedId = "";
+  const next = await updateState(async (state) => {
+    const booking = (state.bookings || []).find((item) => item.id === bookingId && phoneKey(item.whatsapp) === token.phone);
+    if (!booking) throw Object.assign(new Error("Booking tidak ditemukan."), { status: 404 });
+    savedId = booking.id;
+    return submitSettlementWithProof(state, booking, body);
+  });
+  const booking = next.bookings.find((item) => item.id === savedId);
+  return send(res, 200, { ...sanitizeBookingForClient(next, booking), stage: Number(next.progress?.[savedId]) || 1 });
+}
+
+async function handleClientBookings(req, res) {
+  const token = readToken(req);
+  if (token?.role !== "client" || !token.phone) return send(res, 401, { message: "Sesi klien berakhir. Masuk lagi." });
+  if (req.method !== "GET") return send(res, 405, { message: "Metode tidak didukung." });
+  const state = await updateState((current) => applyPaymentAutomation(current));
+  const progress = state.progress || {};
+  const bookings = (state.bookings || [])
+    .filter((item) => phoneKey(item.whatsapp) === token.phone)
+    .map((item) => {
+      const stage = Number(progress[item.id]) || 1;
+      const payload = sanitizeBookingForClient(state, item);
+      if (stage < 9) delete payload.booking.driveUrl;
+      return { ...payload, stage };
+    })
+    .sort((a, b) => String(b.booking.date).localeCompare(String(a.booking.date)));
+  return send(res, 200, {
+    bookings,
+    activeId: token.bookingId,
+    revisions: state.revisions || {},
+    workflow: state.workflow || {},
+    progress: state.progress || {},
+    paymentLedger: paymentMap(state),
+  });
 }
 
 async function handleClientSession(req, res) {
   const token = readToken(req);
   if (token?.role !== "client" || !token.bookingId) return send(res, 401, { message: "Sesi klien berakhir. Masuk lagi." });
   if (req.method !== "GET") return send(res, 405, { message: "Metode tidak didukung." });
-  const state = await readState();
+  const state = await updateState((current) => applyPaymentAutomation(current));
   const booking = (state.bookings || []).find((item) => item.id === token.bookingId && phoneKey(item.whatsapp) === token.phone);
   if (!booking) return send(res, 404, { message: "Booking tidak ditemukan." });
   const stage = Number(state.progress?.[booking.id]) || 1;
-  const view = { ...booking };
-  if (stage < 5) delete view.driveUrl;
-  return send(res, 200, { booking: view, stage });
+  const payload = sanitizeBookingForClient(state, booking);
+  if (stage < 9) delete payload.booking.driveUrl;
+  return send(res, 200, { ...payload, stage });
+}
+
+async function handleAdminPaymentReview(req, res) {
+  if (!isAdmin(req)) return send(res, 401, { message: "Sesi admin berakhir. Masuk lagi." });
+  if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
+  const body = await readBody(req);
+  const bookingId = cleanText(body.bookingId, 40);
+  const submissionId = cleanText(body.submissionId, 40);
+  const action = cleanText(body.action, 20);
+  const reason = cleanText(body.reason, 400);
+  const next = await updateState((state) => reviewSubmission(state, bookingId, submissionId, action, reason, "admin"));
+  return send(res, 200, {
+    paymentLedger: paymentMap(next),
+    booking: next.bookings.find((item) => item.id === bookingId) || null,
+  });
+}
+
+async function handlePaymentProof(req, res) {
+  if (req.method !== "GET") return send(res, 405, { message: "Metode tidak didukung." });
+  const token = readToken(req);
+  if (!token) return send(res, 401, { message: "Sesi berakhir. Masuk lagi." });
+  const url = new URL(req.url || "/", "http://localhost");
+  const bookingId = cleanText(url.searchParams.get("bookingId"), 40);
+  const submissionId = cleanText(url.searchParams.get("submissionId"), 40);
+  const state = await readState();
+  const ledger = ledgerFor(paymentMap(state), bookingId);
+  const submission = ledger.submissions.find((item) => item.id === submissionId);
+  if (!submission) return send(res, 404, { message: "Bukti tidak ditemukan." });
+  if (token.role === "client") {
+    const booking = (state.bookings || []).find((item) => item.id === bookingId && phoneKey(item.whatsapp) === token.phone);
+    if (!booking) return send(res, 403, { message: "Akses ditolak." });
+  } else if (token.role !== "admin") {
+    return send(res, 403, { message: "Akses ditolak." });
+  }
+  try {
+    let buffer;
+    if (String(submission.storageKey || "").startsWith("inline:") && submission.proofData) {
+      const match = /^data:[^;]+;base64,(.+)$/i.exec(submission.proofData);
+      buffer = Buffer.from(match?.[1] || "", "base64");
+    } else {
+      buffer = await readProofFile(submission.storageKey);
+    }
+    if (!buffer?.length) return send(res, 404, { message: "File bukti tidak ditemukan di server." });
+    res.statusCode = 200;
+    res.setHeader("content-type", submission.mime || mimeFromName(submission.fileName));
+    res.setHeader("content-disposition", `attachment; filename="${submission.fileName || "bukti"}"`);
+    res.setHeader("cache-control", "private, no-store");
+    res.end(buffer);
+  } catch {
+    return send(res, 404, { message: "File bukti tidak ditemukan di server." });
+  }
 }
 
 async function handlePhotographerSchedule(req, res) {
@@ -768,7 +957,112 @@ async function handlePhotographerSchedule(req, res) {
     bookings: (state.bookings || []).map(photographerBooking),
     blocks: state.blocks,
     progress: state.progress || {},
-    edits: state.edits || {},
+    revisions: state.revisions || {},
+    bookingArchives: state.bookingArchives || {},
+    centralDriveUrl: defaultCentralDrive(state),
+    workflow: state.workflow || {},
+  });
+}
+
+async function handleWorkflow(req, res) {
+  if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
+  const token = readToken(req);
+  if (!token || (token.role !== "admin" && token.role !== "photographer")) {
+    return send(res, 401, { message: "Sesi berakhir. Masuk lagi." });
+  }
+  const body = await readBody(req);
+  const bookingId = cleanText(body.bookingId || body.id, 40);
+  const action = cleanText(body.action, 40);
+  if (!bookingId || !action) return send(res, 400, { message: "Booking atau aksi tidak dikenali." });
+
+  const next = await updateState((state) => {
+    const booking = (state.bookings || []).find((item) => item.id === bookingId);
+    if (!booking) throw Object.assign(new Error("Booking tidak ditemukan."), { status: 404 });
+    if (token.role === "photographer" && booking.photographer !== token.photographerId) {
+      throw Object.assign(new Error("Pesanan ini bukan penugasanmu."), { status: 403 });
+    }
+    const by = token.role === "admin" ? "admin" : "photographer";
+
+    if (action === "toggle-mark") {
+      const photoId = cleanText(body.photoId, 80);
+      if (!photoId) throw Object.assign(new Error("Foto tidak dikenali."), { status: 400 });
+      const flow = readFlow(state, bookingId);
+      const marks = { ...flow.marks };
+      if (marks[photoId]) delete marks[photoId];
+      else marks[photoId] = { by, at: new Date().toISOString() };
+      return writeFlow(state, bookingId, { marks });
+    }
+
+    if (action === "submit-marks") {
+      const stage = Number(state.progress?.[bookingId]) || 1;
+      if (stage !== 4) throw Object.assign(new Error("Kurasi hanya bisa dikirim pada tahap tanda foto."), { status: 403 });
+      const flow = readFlow(state, bookingId);
+      if (!Object.keys(flow.marks).length) {
+        throw Object.assign(new Error("Tandai minimal satu foto sebelum dikirim ke admin."), { status: 400 });
+      }
+      let patched = writeFlow(state, bookingId, { submittedAt: new Date().toISOString() });
+      patched = pushInbox(patched, {
+        type: "curation",
+        bookingId,
+        name: booking.name,
+        message: `Kurasi fotografer: ${Object.keys(flow.marks).length} foto ditandai.`,
+        photographerId: booking.photographer,
+      });
+      patched = setProgress(patched, bookingId, 5, by, "Kurasi dikirim ke admin");
+      return patched;
+    }
+
+    if (action === "verify") {
+      const flow = readFlow(state, bookingId);
+      if (!Object.keys(flow.marks).length) {
+        throw Object.assign(new Error("Tandai minimal satu foto untuk klien."), { status: 400 });
+      }
+      let patched = writeFlow(state, bookingId, { verifiedAt: new Date().toISOString() });
+      return setProgress(patched, bookingId, 6, by, "Kurasi diverifikasi admin");
+    }
+
+    throw Object.assign(new Error("Aksi workflow tidak dikenali."), { status: 400 });
+  });
+
+  return send(res, 200, {
+    workflow: next.workflow?.[bookingId] || emptyWorkflowEntry(),
+    progress: next.progress || {},
+  });
+}
+
+async function handleClientCuration(req, res) {
+  const token = readToken(req);
+  if (token?.role !== "client" || !token.phone) return send(res, 401, { message: "Sesi klien berakhir. Masuk lagi." });
+  if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
+  const body = await readBody(req);
+  const bookingId = cleanText(body.bookingId || body.id, 40);
+  const picks = body.picks && typeof body.picks === "object" ? body.picks : {};
+  const next = await updateState((state) => {
+    const booking = (state.bookings || []).find(
+      (item) => item.id === bookingId && phoneKey(item.whatsapp) === token.phone,
+    );
+    if (!booking) throw Object.assign(new Error("Booking tidak ditemukan."), { status: 404 });
+    const stage = Number(state.progress?.[bookingId]) || 1;
+    if (stage < 5 || stage > 6) {
+      throw Object.assign(new Error("Kurasi klien belum dibuka untuk booking ini."), { status: 403 });
+    }
+    const photos = applyClientPicks(booking, picks, state.workflow || {});
+    if (!photos.length) throw Object.assign(new Error("Pilih minimal satu foto yang sudah ditandai admin."), { status: 400 });
+    let patched = saveBooking(state, { ...booking, photos });
+    patched = pushInbox(patched, {
+      type: "client-curation",
+      bookingId,
+      name: booking.name,
+      message: `Klien memilih ${photos.length} foto untuk diedit.`,
+    });
+    patched = setProgress(patched, bookingId, 7, "client", "Kurasi klien dikirim");
+    return patched;
+  });
+  const saved = next.bookings.find((item) => item.id === bookingId);
+  return send(res, 200, {
+    booking: saved,
+    stage: next.progress?.[bookingId],
+    progress: next.progress,
   });
 }
 
@@ -781,47 +1075,162 @@ async function handleProgress(req, res) {
   const body = await readBody(req);
   const id = cleanText(body.id, 40);
   const stage = Number(body.stage);
-  if (!id || stage < 1 || stage > 5) return send(res, 400, { message: "Tahap tidak dikenali." });
-  if (token.role === "photographer" && (stage < 1 || stage > 4)) {
-    return send(res, 403, { message: "Fotografer menandai tahap sampai retouch. Tautan Drive disimpan dari Unggah Hasil Foto." });
+  if (!id || stage < 1 || stage > 9) return send(res, 400, { message: "Tahap tidak dikenali." });
+  if (token.role === "photographer" && ![2, 3, 4, 7].includes(stage)) {
+    return send(res, 403, { message: "Fotografer hanya bisa menandai sesi, unggah raw, tanda kurasi, dan selesai retouch." });
   }
   const next = await updateState((state) => {
-    const edits = { ...(state.edits || {}) };
     if (token.role === "photographer") {
       const booking = state.bookings.find((item) => item.id === id);
       if (!booking || booking.photographer !== token.photographerId) {
         throw Object.assign(new Error("Pesanan ini bukan penugasanmu."), { status: 403 });
       }
-      if (stage === 4) {
-        const used = Number(edits[id]) || 0;
-        if (used >= 3) throw Object.assign(new Error("Hasil edit untuk pesanan ini sudah 3 kali."), { status: 403 });
-        edits[id] = used + 1;
-      }
     }
-    return { ...state, edits, progress: { ...(state.progress || {}), [id]: stage } };
+    const by = token.role === "photographer" ? "photographer" : "admin";
+    return setProgress(state, id, stage, by, `Tahap ${stage}`);
   });
-  return send(res, 200, { progress: next.progress, edits: next.edits || {} });
+  return send(res, 200, { progress: next.progress, workflow: next.workflow || {} });
 }
 
 async function handlePhotographerDrive(req, res) {
+  if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
+  return send(res, 403, { message: "Tautan Google Drive hanya bisa diatur admin. Buka folder Drive terpusat dari dashboard." });
+}
+
+async function handlePhotographerRetouchSubmit(req, res) {
   if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
   const token = readToken(req);
   if (token?.role !== "photographer") return send(res, 401, { message: "Sesi fotografer berakhir. Masuk lagi." });
   const body = await readBody(req);
   const id = cleanText(body.id, 40);
-  const driveUrl = cleanText(body.driveUrl, 400);
-  if (!/^https:\/\/\S+$/i.test(driveUrl)) {
-    return send(res, 400, { message: "Tautan Google Drive harus diawali https://." });
-  }
+  const note = cleanText(body.note, 500) || "Retouch selesai — menunggu acc admin.";
   const next = await updateState((state) => {
     const booking = (state.bookings || []).find((item) => item.id === id);
     if (!booking || booking.photographer !== token.photographerId) {
       throw Object.assign(new Error("Pesanan ini bukan penugasanmu."), { status: 403 });
     }
-    const saved = saveBooking(state, { ...booking, driveUrl });
-    return { ...saved, progress: { ...(saved.progress || {}), [id]: 5 } };
+    let patched = pushInbox(state, {
+      type: "retouch",
+      bookingId: id,
+      name: booking.name,
+      message: note,
+      photographerId: token.photographerId,
+    });
+    patched = writeFlow(patched, id, { retouchDoneAt: new Date().toISOString() });
+    return setProgress(patched, id, 8, "photographer", note);
   });
-  return send(res, 200, { progress: next.progress, driveUrl });
+  return send(res, 200, { progress: next.progress, notified: true });
+}
+
+async function handleClientRevisions(req, res) {
+  const token = readToken(req);
+  if (token?.role !== "client" || !token.phone) return send(res, 401, { message: "Sesi klien berakhir. Masuk lagi." });
+  if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
+  const body = await readBody(req);
+  const id = cleanText(body.bookingId || body.id, 40);
+  const note = cleanText(body.note, 500);
+  const priority = Boolean(body.priority);
+  const order = Number(body.order) || Date.now();
+  const next = await updateState((state) => {
+    const booking = (state.bookings || []).find(
+      (item) => item.id === id && phoneKey(item.whatsapp) === token.phone,
+    );
+    if (!booking) throw Object.assign(new Error("Booking tidak ditemukan."), { status: 404 });
+    const stage = Number(state.progress?.[id]) || 1;
+    if (stage < 9) throw Object.assign(new Error("Edit tambahan baru bisa diajukan setelah hasil final dirilis."), { status: 403 });
+    const revisions = { ...(state.revisions || {}) };
+    const bucket = revisions[id] || { used: 0, items: [] };
+    const used = Number(bucket.used) || 0;
+    if (used >= MAX_REVISION_ROUNDS) {
+      throw Object.assign(new Error("Kuota edit tambahan (3x) untuk booking ini sudah habis."), { status: 403 });
+    }
+    if (!note) throw Object.assign(new Error("Tulis catatan edit yang kamu inginkan."), { status: 400 });
+    const item = {
+      id: `rev-${Date.now().toString(36)}`,
+      note,
+      priority,
+      order,
+      status: "open",
+      createdAt: new Date().toISOString(),
+    };
+    revisions[id] = {
+      used: used + 1,
+      items: bucket.items.concat(item),
+    };
+    let patched = pushInbox(state, {
+      type: "revision",
+      bookingId: id,
+      name: booking.name,
+      message: note,
+      priority,
+    });
+    patched = { ...patched, revisions };
+    return setProgress(patched, id, 7, "client", "Revisi edit tambahan");
+  });
+  return send(res, 200, { revisions: next.revisions[id], progress: next.progress[id] });
+}
+
+async function handleGalleryAccess(req, res) {
+  if (req.method !== "GET") return send(res, 405, { message: "Metode tidak didukung." });
+  const url = new URL(req.url || "/", "http://localhost");
+  const code = cleanText(url.searchParams.get("code") || url.searchParams.get("kode"), 20).toUpperCase();
+  if (!code) return send(res, 400, { message: "Kode akses wajib diisi." });
+  const state = await readState();
+  const booking = (state.bookings || []).find((item) => String(item.accessCode || "").toUpperCase() === code);
+  if (!booking) return send(res, 404, { message: "Kode akses tidak dikenali." });
+  const stage = Number(state.progress?.[booking.id]) || 1;
+  const photos = Array.isArray(booking.photos) && booking.photos.length
+    ? booking.photos
+    : [];
+  const driveUrl = stage >= 9 ? (booking.driveUrl || defaultCentralDrive(state)) : "";
+  return send(res, 200, {
+    name: booking.name,
+    packageName: booking.packageName,
+    location: booking.location,
+    dateLabel: new Date(`${booking.date}T00:00:00`).toLocaleDateString("id-ID", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    }),
+    driveUrl,
+    photos: photos.slice(0, 120).map((photo) => ({
+      id: photo.id,
+      name: photo.name,
+      src: photo.src,
+    })),
+    accessCode: booking.accessCode,
+  });
+}
+
+async function handleAdminCentralDrive(req, res) {
+  if (!isAdmin(req)) return send(res, 401, { message: "Sesi admin berakhir. Masuk lagi." });
+  if (req.method === "GET") {
+    const state = await readState();
+    return send(res, 200, { centralDriveUrl: defaultCentralDrive(state) });
+  }
+  if (req.method === "POST") {
+    const body = await readBody(req);
+    const centralDriveUrl = cleanText(body.centralDriveUrl, 400);
+    if (centralDriveUrl && !/^https:\/\/\S+$/i.test(centralDriveUrl)) {
+      return send(res, 400, { message: "Tautan harus diawali https://." });
+    }
+    const next = await updateState((state) => ({ ...state, centralDriveUrl }));
+    return send(res, 200, { centralDriveUrl: defaultCentralDrive(next) });
+  }
+  return send(res, 405, { message: "Metode tidak didukung." });
+}
+
+async function handleAdminInbox(req, res) {
+  if (!isAdmin(req)) return send(res, 401, { message: "Sesi admin berakhir. Masuk lagi." });
+  if (req.method === "GET") {
+    const state = await readState();
+    return send(res, 200, { inbox: state.adminInbox || [] });
+  }
+  if (req.method === "DELETE") {
+    const next = await updateState((state) => ({ ...state, adminInbox: [] }));
+    return send(res, 200, { inbox: next.adminInbox });
+  }
+  return send(res, 405, { message: "Metode tidak didukung." });
 }
 
 const routes = {
@@ -830,7 +1239,11 @@ const routes = {
   "/api/bookings": handleClientBooking,
   "/api/client/login": handleClientLogin,
   "/api/client/booking": handleClientSession,
+  "/api/client/bookings": handleClientBookings,
   "/api/client/dp": handleClientDp,
+  "/api/client/settlement": handleClientSettlement,
+  "/api/payment-proof": handlePaymentProof,
+  "/api/admin/payment-review": handleAdminPaymentReview,
   "/api/feedback": handleFeedback,
   "/api/admin/schedule": handleAdminSchedule,
   "/api/admin/bookings": handleAdminBookings,
@@ -841,6 +1254,13 @@ const routes = {
   "/api/staff/login": handleStaffLogin,
   "/api/photographer/schedule": handlePhotographerSchedule,
   "/api/photographer/drive": handlePhotographerDrive,
+  "/api/photographer/retouch-submit": handlePhotographerRetouchSubmit,
+  "/api/client/revisions": handleClientRevisions,
+  "/api/client/curation": handleClientCuration,
+  "/api/workflow": handleWorkflow,
+  "/api/gallery/access": handleGalleryAccess,
+  "/api/admin/central-drive": handleAdminCentralDrive,
+  "/api/admin/inbox": handleAdminInbox,
   "/api/progress": handleProgress,
 };
 

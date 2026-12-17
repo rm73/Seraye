@@ -1,3 +1,5 @@
+import { PROOF_MAX_BYTES } from "./payments";
+
 const KEY = "seraye-payment-proofs";
 
 function readAll() {
@@ -21,8 +23,30 @@ export function savePaymentProof(id, proof) {
 
 export function fileToProof(file) {
   return new Promise((resolve, reject) => {
-    if (!file || !file.type.startsWith("image/")) {
-      reject(new Error("Bukti pembayaran harus berupa gambar."));
+    if (!file) {
+      reject(new Error("Pilih file bukti."));
+      return;
+    }
+    if (file.size > PROOF_MAX_BYTES) {
+      reject(new Error("Bukti maksimal 5 MB."));
+      return;
+    }
+    const mime = file.type || "";
+    const ok = mime.startsWith("image/") || mime === "application/pdf";
+    if (!ok) {
+      reject(new Error("Bukti harus JPG, PNG, atau PDF."));
+      return;
+    }
+    if (mime === "application/pdf") {
+      const reader = new FileReader();
+      reader.onload = () => resolve({
+        name: file.name,
+        mime,
+        src: String(reader.result),
+        uploadedAt: new Date().toISOString(),
+      });
+      reader.onerror = () => reject(new Error("Bukti pembayaran tidak bisa dibaca."));
+      reader.readAsDataURL(file);
       return;
     }
     const image = new Image();
@@ -37,6 +61,7 @@ export function fileToProof(file) {
       URL.revokeObjectURL(url);
       resolve({
         name: file.name,
+        mime: "image/jpeg",
         src: canvas.toDataURL("image/jpeg", 0.72),
         uploadedAt: new Date().toISOString(),
       });

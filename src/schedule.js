@@ -31,6 +31,7 @@ export function photographerCapacity(list) {
 }
 
 export function packageMinutes(pkg) {
+  if (Number(pkg?.sessionMinutes) > 0) return Number(pkg.sessionMinutes);
   const point = pkg?.points?.find((item) => /(\d+)\s*minutes/i.test(item));
   const match = point?.match(/(\d+)/);
   return match ? Number(match[1]) : 60;

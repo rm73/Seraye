@@ -9,6 +9,12 @@ const emptyState = () => ({
   photographers: DEFAULT_PHOTOGRAPHERS.map((item) => ({ ...item })),
   mocks: [],
   feedback: [],
+  revisions: {},
+  bookingArchives: {},
+  centralDriveUrl: "",
+  adminInbox: [],
+  workflow: {},
+  paymentLedger: {},
 });
 
 function normalizeState(parsed) {
@@ -20,6 +26,13 @@ function normalizeState(parsed) {
     feedback: Array.isArray(parsed?.feedback) ? parsed.feedback : [],
     accounts: Array.isArray(parsed?.accounts) ? parsed.accounts : [],
     progress: parsed?.progress && typeof parsed.progress === "object" ? parsed.progress : {},
+    revisions: parsed?.revisions && typeof parsed.revisions === "object" ? parsed.revisions : {},
+    bookingArchives: parsed?.bookingArchives && typeof parsed.bookingArchives === "object" ? parsed.bookingArchives : {},
+    centralDriveUrl: typeof parsed?.centralDriveUrl === "string" ? parsed.centralDriveUrl : "",
+    adminInbox: Array.isArray(parsed?.adminInbox) ? parsed.adminInbox : [],
+    edits: parsed?.edits && typeof parsed.edits === "object" ? parsed.edits : {},
+    workflow: parsed?.workflow && typeof parsed.workflow === "object" ? parsed.workflow : {},
+    paymentLedger: parsed?.paymentLedger && typeof parsed.paymentLedger === "object" ? parsed.paymentLedger : {},
   };
 }
 

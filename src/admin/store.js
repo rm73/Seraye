@@ -1,16 +1,12 @@
 import { faqGroups, newsPosts, packages } from "../data";
+import { enrichPackage, parsePackageSpec } from "../packageSpec";
 import { prewisudaPortfolio, wisudaPortfolio } from "../portfolio";
 import { phoneDigits } from "../session";
 
 const KEY = "seraye-v2";
 
-export const STAGES = [
-  { id: 1, label: "Sesi Foto", hint: "Ditandai fotografer saat sesi berlangsung." },
-  { id: 2, label: "Raw Diunggah", hint: "Foto mentah sudah diunggah fotografer." },
-  { id: 3, label: "Kurasi Klien", hint: "Klien sudah memilih dari foto yang diperlihatkan." },
-  { id: 4, label: "Retouching", hint: "Hasil edit fotografer sedang atau sudah dikerjakan." },
-  { id: 5, label: "Final G-Drive", hint: "Tautan Google Drive sudah dikirim dan bisa dilihat klien." },
-];
+export { MAX_STAGE, STAGES, normalizeStage } from "../workflow";
+import { MAX_STAGE, appendStageHistory, normalizeStage } from "../workflow";
 
 export const ROLES = [
   { id: "client", label: "Klien" },
@@ -117,12 +113,16 @@ function defaultCatalog() {
       group = { id: item.group, name: item.groupLabel, kind: item.group, packages: [] };
       groups.push(group);
     }
+    const spec = parsePackageSpec(item);
     group.packages.push({
       id: item.id,
       name: item.name,
       price: item.price,
       compareAt: item.compareAt || item.price,
       points: item.points.slice(),
+      graduates: spec.graduates,
+      sessionMinutes: spec.sessionMinutes,
+      editedPhotos: spec.editedPhotos,
       image: item.image,
       imageName: String(item.image || "").split("/").pop(),
       active: true,
@@ -152,7 +152,7 @@ export function readCatalogPackages() {
   return readCatalog().flatMap((category) =>
     category.packages
       .filter((item) => item.active !== false)
-      .map((item) => ({
+      .map((item) => enrichPackage({
         ...item,
         group: category.kind || "photography",
         groupLabel: category.name,
@@ -231,17 +231,18 @@ export function readProgress() {
 }
 
 export function stageFrom(progress, bookingId) {
-  const stage = Number(progress?.[bookingId]);
-  return stage >= 1 && stage <= 5 ? stage : 1;
+  return normalizeStage(progress?.[bookingId]);
 }
 
 export function stageOf(bookingId) {
   return stageFrom(readProgress(), bookingId);
 }
 
-export function setStage(bookingId, stage) {
-  const progress = { ...readProgress(), [bookingId]: Math.min(5, Math.max(1, stage)) };
+export function setStage(bookingId, stage, meta = {}) {
+  const next = normalizeStage(stage);
+  const progress = { ...readProgress(), [bookingId]: next };
   writeRaw({ progress });
+  appendStageHistory(bookingId, next, meta.by || "admin", meta.note || "");
   return progress;
 }
 
