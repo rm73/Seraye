@@ -73,6 +73,14 @@ export function Icon({ name }) {
       </svg>
     );
   }
+  if (name === "clock") {
+    return (
+      <svg {...common}>
+        <circle cx="12" cy="12" r="8" />
+        <path d="M12 8v4.5l2.6 1.8" />
+      </svg>
+    );
+  }
   if (name === "check") {
     return (
       <svg {...common}>

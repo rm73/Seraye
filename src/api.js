@@ -197,6 +197,10 @@ export function loadPhotographerSchedule() {
   return request("/api/photographer/schedule", { auth: true, token: photoToken() });
 }
 
+export function savePhotographerDrive(id, driveUrl) {
+  return request("/api/photographer/drive", { method: "POST", body: { id, driveUrl }, auth: true, token: photoToken() });
+}
+
 export async function saveProgress(id, stage, asPhotographer = false) {
   if (asPhotographer) {
     return request("/api/progress", { method: "POST", body: { id, stage }, auth: true, token: photoToken() });

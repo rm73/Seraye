@@ -669,6 +669,16 @@ function photographerBooking(booking) {
     makeupTime: booking.makeupTime,
     photographer: booking.photographer,
     createdAt: booking.createdAt,
+    whatsapp: booking.whatsapp || "",
+    driveUrl: booking.driveUrl || "",
+    photos: Array.isArray(booking.photos)
+      ? booking.photos.slice(0, 80).map((photo) => ({
+        id: cleanText(photo?.id, 80),
+        src: cleanText(photo?.src, 2000),
+        name: cleanText(photo?.name, 120),
+        note: cleanText(photo?.note, 400),
+      })).filter((photo) => photo.id)
+      : [],
   };
 }
 
@@ -760,8 +770,8 @@ async function handleProgress(req, res) {
   const id = cleanText(body.id, 40);
   const stage = Number(body.stage);
   if (!id || stage < 1 || stage > 5) return send(res, 400, { message: "Tahap tidak dikenali." });
-  if (token.role === "photographer" && ![3, 4].includes(stage)) {
-    return send(res, 403, { message: "Fotografer mulai dari kurasi. Drive final hanya diatur admin." });
+  if (token.role === "photographer" && (stage < 1 || stage > 4)) {
+    return send(res, 403, { message: "Fotografer menandai tahap sampai retouch. Tautan Drive disimpan dari Unggah Hasil Foto." });
   }
   const next = await updateState((state) => {
     const edits = { ...(state.edits || {}) };
@@ -781,6 +791,27 @@ async function handleProgress(req, res) {
   return send(res, 200, { progress: next.progress, edits: next.edits || {} });
 }
 
+async function handlePhotographerDrive(req, res) {
+  if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
+  const token = readToken(req);
+  if (token?.role !== "photographer") return send(res, 401, { message: "Sesi fotografer berakhir. Masuk lagi." });
+  const body = await readBody(req);
+  const id = cleanText(body.id, 40);
+  const driveUrl = cleanText(body.driveUrl, 400);
+  if (!/^https:\/\/\S+$/i.test(driveUrl)) {
+    return send(res, 400, { message: "Tautan Google Drive harus diawali https://." });
+  }
+  const next = await updateState((state) => {
+    const booking = (state.bookings || []).find((item) => item.id === id);
+    if (!booking || booking.photographer !== token.photographerId) {
+      throw Object.assign(new Error("Pesanan ini bukan penugasanmu."), { status: 403 });
+    }
+    const saved = saveBooking(state, { ...booking, driveUrl });
+    return { ...saved, progress: { ...(saved.progress || {}), [id]: 5 } };
+  });
+  return send(res, 200, { progress: next.progress, driveUrl });
+}
+
 const routes = {
   "/api/auth": handleAuth,
   "/api/availability": handleAvailability,
@@ -797,6 +828,7 @@ const routes = {
   "/api/admin/accounts": handleAdminAccounts,
   "/api/staff/login": handleStaffLogin,
   "/api/photographer/schedule": handlePhotographerSchedule,
+  "/api/photographer/drive": handlePhotographerDrive,
   "/api/progress": handleProgress,
 };
 
