@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   adminToken,
   createBlock,
@@ -6,6 +6,8 @@ import {
   deleteAdminMock,
   deleteAdminPhotographer,
   deleteBlock,
+  combineFeedback,
+  featureFeedback,
   loadAdminSchedule,
   loginAdmin,
   saveAdminBooking,
@@ -15,7 +17,6 @@ import {
   saveServerAccounts,
   setAdminToken,
 } from "./api";
-import { readFeedback } from "./feedback";
 import { deleteTestimonial, readTestimonials, saveTestimonial } from "./testimonials";
 import { normalizePhotographers } from "./schedule";
 import { BookingsPage } from "./admin/bookings";
@@ -40,7 +41,7 @@ const NAV = [
 
 const TITLES = Object.fromEntries(NAV);
 
-function TestimonialsPage() {
+function TestimonialsPage({ reviews, onFeature }) {
   const [items, setItems] = useState(() => readTestimonials());
   const [draft, setDraft] = useState({ name: "", message: "" });
 
@@ -71,6 +72,27 @@ function TestimonialsPage() {
         </label>
         <button className="v2-btn v2-btn-forest" type="submit">Tambah dan tayangkan</button>
       </form>
+      <section className="v2-card">
+        <header className="v2-card-head">
+          <h2>Penilaian pelanggan</h2>
+        </header>
+        <p className="v2-hint">Pilih penilaian yang tampil sebagai kartu di atas Katalog Semarak.</p>
+        {reviews.length === 0 ? <p className="v2-empty">Belum ada penilaian. Klien yang sudah masuk mengisi dari dashboard akun.</p> : null}
+        <div className="v2-reviews">
+          {reviews.map((item) => (
+            <article key={item.id || item.createdAt}>
+              <header>
+                <strong>{item.name || "Pelanggan"}</strong>
+                <em>{"★".repeat(Number(item.service) || 0)}{"☆".repeat(Math.max(0, 5 - (Number(item.service) || 0)))}</em>
+              </header>
+              <p>{item.message || "—"}</p>
+              <button type="button" className="v2-btn v2-btn-line" onClick={() => onFeature(item)}>
+                {item.featured ? "Sembunyikan dari beranda" : "Tampilkan di beranda"}
+              </button>
+            </article>
+          ))}
+        </div>
+      </section>
       {items.length === 0 ? <p className="v2-empty">Belum ada testimoni.</p> : null}
       {items.map((item) => (
         <article className="v2-card" key={item.id}>
@@ -137,6 +159,7 @@ export default function AdminApp() {
     feedback: [],
   });
   const [page, setPage] = useState("dashboard");
+  const [pickStamp, setPickStamp] = useState(0);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [blockForm, setBlockForm] = useState({ startDate: "", endDate: "", startTime: "", endTime: "", reason: "" });
@@ -232,7 +255,10 @@ export default function AdminApp() {
 
   if (!authed) return <Login onSuccess={() => setAuthed(true)} />;
 
-  const reviews = Array.isArray(schedule.feedback) ? schedule.feedback : readFeedback();
+  const reviews = useMemo(
+    () => combineFeedback(schedule.feedback),
+    [schedule.feedback, pickStamp],
+  );
 
   return (
     <div className="v2-app">
@@ -258,7 +284,6 @@ export default function AdminApp() {
         {page === "dashboard" ? (
           <DashboardPage
             schedule={schedule}
-            reviews={reviews}
             blockForm={blockForm}
             setBlockForm={setBlockForm}
             onSaveBlock={() => run(async () => {
@@ -303,7 +328,10 @@ export default function AdminApp() {
         {page === "faq" ? <FaqPage /> : null}
         {page === "curation" ? <CurationPage schedule={schedule} /> : null}
         {page === "news" ? <NewsPage /> : null}
-        {page === "testimonials" ? <TestimonialsPage /> : null}
+        {page === "testimonials" ? <TestimonialsPage reviews={reviews} onFeature={(item) => run(async () => {
+          await featureFeedback(item.id, !item.featured);
+          setPickStamp((value) => value + 1);
+        }, item.featured ? "Penilaian disembunyikan dari beranda." : "Penilaian ditampilkan di atas Katalog Semarak.")} /> : null}
       </main>
     </div>
   );

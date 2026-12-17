@@ -1,6 +1,9 @@
 import { useEffect, useState } from "react";
-import { loadMyBooking, submitFeedback } from "./api";
+import { loadMyBooking, submitClientDp, submitFeedback } from "./api";
 import { buildWhatsAppUrl, rupiah } from "./booking";
+import { MUA_DP, STANDARD_DP } from "./data";
+import { fileToProof, savePaymentProof } from "./paymentProofs";
+import { downloadInvoice } from "./invoice";
 import { downloadWindow, drivePhotoSrc, editLimit, historyOpen } from "./accountData";
 import { clearSession, displayName, readSession, writeSession } from "./session";
 
@@ -9,12 +12,12 @@ const ACTIVE_KEY = "seraye-active-booking";
 const PICKS_KEY = "seraye-photo-picks";
 const DP_KEY = "seraye-dp-request";
 const REVIEW_KEY = "seraye-account-review";
+const REVIEW_DISMISS_KEY = "seraye-review-dismissed";
 const STEPS = ["Pemesanan", "DP", "Sesi", "Foto diunggah", "Pilihan edit", "Selesai"];
 
 const nav = [
   ["/akun", "Dashboard"],
   ["/akun/foto", "Review Foto"],
-  ["/akun/ulasan", "Ulasan"],
   ["/akun/kelola", "Kelola Akun"],
 ];
 
@@ -40,11 +43,16 @@ function toView(booking, stage) {
     editedPhotos: 25,
     addons: Number(booking.extraPhotos) || 0,
     dp: Number(booking.bookingFee) || 0,
+    totalPrice: Number(booking.totalPrice) || 0,
+    createdAt: booking.createdAt || "",
     phase,
     photos: Array.isArray(booking.photos) ? booking.photos : [],
     driveUrl: stage >= 5 ? booking.driveUrl || "" : "",
     finalDriveISO: stage >= 5 ? booking.date : "",
     accessCode: booking.accessCode || "",
+    paymentStatus: booking.paymentStatus || "belum",
+    includeMua: Boolean(booking.includeMua),
+    stage,
   };
 }
 
@@ -64,6 +72,13 @@ function completedSteps(booking) {
 }
 
 function warningFor(booking, dpAsked) {
+  if (booking.paymentStatus === "dp" || booking.paymentStatus === "pelunasan") {
+    if (booking.phase !== "dp") return null;
+    return {
+      tone: "ready",
+      text: "DP sudah tercatat. Admin akan mengonfirmasi pembayaran.",
+    };
+  }
   if (booking.phase === "dp" && dpAsked) {
     return {
       tone: "wait",
@@ -165,7 +180,108 @@ function deadlineCopy(booking) {
   return { when: `${when} (H+7)`, remain };
 }
 
-function Dashboard({ session, booking, bookings, pickCount, dpAsked, onPay, onChoose }) {
+function DpPanel({ booking, session, onPaid }) {
+  const minDp = booking.includeMua ? MUA_DP : STANDARD_DP;
+  const maxDp = Math.max(minDp, Math.floor((Number(booking.totalPrice) || minDp) * 0.8));
+  const [choice, setChoice] = useState(Math.min(maxDp, Math.max(minDp, booking.dp || minDp)));
+  const [proof, setProof] = useState(null);
+  const [proofError, setProofError] = useState("");
+  const [qrisMissing, setQrisMissing] = useState(false);
+  const [amountCopied, setAmountCopied] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const fee = Math.min(maxDp, Math.max(minDp, choice || minDp));
+  const fill = maxDp <= minDp ? 100 : Math.round(((fee - minDp) / (maxDp - minDp)) * 100);
+  const balance = Math.max((Number(booking.totalPrice) || 0) - fee, 0);
+
+  async function save(event) {
+    event.preventDefault();
+    if (!proof?.src) {
+      setProofError("Upload bukti pembayaran.");
+      return;
+    }
+    setSaving(true);
+    setError("");
+    try {
+      const saved = await submitClientDp(session, { bookingFee: fee, paymentProofName: proof.name });
+      savePaymentProof(booking.id, proof);
+      onPaid(saved.booking);
+    } catch (reason) {
+      setError(reason.message || "Bukti DP gagal disimpan.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="pay-guide" onSubmit={save}>
+      <label className="dp-range">
+        Nominal DP, bisa dinaikkan sampai 80%
+        <span className="dp-track" style={{ "--fill": `${fill}%` }}>
+          <input
+            type="range"
+            min={minDp}
+            max={maxDp}
+            step={10000}
+            value={fee}
+            onChange={(event) => setChoice(Number(event.target.value))}
+          />
+        </span>
+      </label>
+      <div className="pay-amount">
+        <span>Nominal DP</span>
+        <strong>{rupiah(fee)}</strong>
+        <button
+          type="button"
+          className={amountCopied ? "pay-copy is-copied" : "pay-copy"}
+          onClick={async () => {
+            try {
+              await navigator.clipboard.writeText(String(fee));
+              setAmountCopied(true);
+            } catch {
+              setAmountCopied(false);
+            }
+          }}
+        >
+          Salin Nominal
+        </button>
+      </div>
+      <p className="hint">Pelunasan H-1 {rupiah(balance)}.</p>
+      {qrisMissing ? (
+        <p className="hint">QRIS belum dipasang. Letakkan gambar di public/assets/qris.png.</p>
+      ) : (
+        <img className="pay-qris" src="/assets/qris.png" alt="QRIS Seraye Moments" onError={() => setQrisMissing(true)} />
+      )}
+      <label className="pay-upload">
+        Upload Bukti Pembayaran
+        <span className="pay-file">
+          <input
+            type="file"
+            accept="image/*"
+            onChange={async (event) => {
+              const file = event.target.files?.[0];
+              setProofError("");
+              if (!file) return;
+              try {
+                setProof(await fileToProof(file));
+              } catch (reason) {
+                setProof(null);
+                setProofError(reason.message);
+              }
+            }}
+          />
+          <span>{proof?.name || "Belum ada file"}</span>
+        </span>
+      </label>
+      {proofError ? <p className="field-error">{proofError}</p> : null}
+      {error ? <p className="field-error">{error}</p> : null}
+      <button className="pay-copy" type="submit" disabled={saving}>{saving ? "Menyimpan" : "Simpan bukti DP"}</button>
+      <p className="pay-thanks">Kami ucapkan terima kasih telah memilih kami.</p>
+    </form>
+  );
+}
+
+function Dashboard({ session, booking, bookings, pickCount, dpAsked, onPay, onChoose, onPaid }) {
   const warning = warningFor(booking, dpAsked);
   const current = milestoneIndex(booking, pickCount);
   const deadline = deadlineCopy(booking);
@@ -191,7 +307,9 @@ function Dashboard({ session, booking, bookings, pickCount, dpAsked, onPay, onCh
         <h1>Dashboard</h1>
       </header>
       <BookingSwitch bookings={bookings} activeId={booking.id} onChange={onChoose} />
-      {booking.phase === "dp" ? <p className={`account-alert is-${warning.tone}`} role="status">{warning.text}</p> : null}
+      {booking.paymentStatus !== "dp" && booking.paymentStatus !== "pelunasan" ? (
+        <DpPanel booking={booking} session={session} onPaid={onPaid} />
+      ) : warning ? <p className={`account-alert is-${warning.tone}`} role="status">{warning.text}</p> : null}
       {download ? <p className="account-alert is-wait" role="status">{download.text}</p> : null}
       <article className="session-card">
         <h2>{sessionDate} - {session.name}</h2>
@@ -232,6 +350,27 @@ function Dashboard({ session, booking, bookings, pickCount, dpAsked, onPay, onCh
           })}
         </ol>
         <div className="session-actions">
+          {booking.accessCode ? (
+            <button
+              className="session-invoice"
+              type="button"
+              onClick={() => downloadInvoice({
+                id: booking.id,
+                code: booking.accessCode,
+                name: session.name,
+                whatsapp: session.identity,
+                date: booking.dateISO,
+                startTime: booking.timeLabel,
+                location: booking.location,
+                packageName: booking.packageName,
+                totalPrice: booking.totalPrice,
+                bookingFee: booking.dp,
+                createdAt: booking.createdAt,
+              })}
+            >
+              Unduh invoice
+            </button>
+          ) : null}
           <button className="session-update" type="button" onClick={updateProgress}>Update Progress</button>
         </div>
       </article>
@@ -391,7 +530,14 @@ const SERVICE_CARDS = [
   "Apakah proses pemesanan terasa jelas dari awal sampai selesai?",
 ];
 
-function ReviewPage({ booking }) {
+function reviewDismissed(bookingId) {
+  const saved = readJson(REVIEW_KEY, null);
+  if (saved?.bookingId === bookingId) return true;
+  const closed = readJson(REVIEW_DISMISS_KEY, []);
+  return Array.isArray(closed) && closed.includes(bookingId);
+}
+
+function ReviewPopup({ booking, clientName, onClose }) {
   const [index, setIndex] = useState(0);
   const [score, setScore] = useState(0);
   const [comment, setComment] = useState("");
@@ -399,15 +545,28 @@ function ReviewPage({ booking }) {
 
   useEffect(() => {
     const timer = window.setInterval(() => setIndex((current) => (current + 1) % SERVICE_CARDS.length), 5000);
-    return () => window.clearInterval(timer);
-  }, []);
+    function onKey(event) {
+      if (event.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [onClose]);
 
   async function submit(event) {
     event.preventDefault();
     if (!score) return;
     localStorage.setItem(REVIEW_KEY, JSON.stringify({ bookingId: booking.id, score, comment, card: SERVICE_CARDS[index] }));
     try {
-      await submitFeedback({ message: comment || SERVICE_CARDS[index], service: score, website: score });
+      await submitFeedback({
+        message: comment.trim(),
+        service: score,
+        website: score,
+        name: clientName,
+        packageName: booking.packageName,
+      });
     } catch {
       // Nilai tetap tersimpan di perangkat ini.
     }
@@ -415,12 +574,13 @@ function ReviewPage({ booking }) {
   }
 
   return (
-    <>
-      <header className="account-intro">
-        <h1>Ulasan</h1>
-        <p>Nilai jasa Seraye Moments. Kartu pertanyaan bergeser sendiri.</p>
-      </header>
-      <form className="account-card account-review" onSubmit={submit}>
+    <div className="review-popup" role="presentation" onMouseDown={onClose}>
+      <form className="account-card account-review" role="dialog" aria-modal="true" aria-labelledby="review-popup-title" onMouseDown={(event) => event.stopPropagation()} onSubmit={submit}>
+        <button className="review-close" type="button" aria-label="Tutup penilaian" onClick={onClose}>×</button>
+        <header>
+          <h2 id="review-popup-title">Penilaian</h2>
+          <p>Progres booking sudah selesai. Nilai jasa Seraye Moments jika kamu mau.</p>
+        </header>
         <article className="review-slider" aria-live="polite">
           <p>{SERVICE_CARDS[index]}</p>
           <div className="account-stars" role="radiogroup" aria-label="Nilai jasa Seraye Moments">
@@ -434,9 +594,9 @@ function ReviewPage({ booking }) {
           <textarea value={comment} onChange={(event) => setComment(event.target.value)} rows={3} placeholder="Ceritakan pengalamanmu dengan jasa Seraye Moments" />
         </label>
         {saved ? <p className="account-alert is-ready" role="status">Ulasan jasa Seraye sudah terkirim. Terima kasih.</p> : null}
-        <button className="btn btn-forest" type="submit" disabled={!score}>Kirim ulasan</button>
+        <button className="btn btn-forest" type="submit" disabled={!score || saved}>{saved ? "Terkirim" : "Kirim ulasan"}</button>
       </form>
-    </>
+    </div>
   );
 }
 
@@ -598,10 +758,8 @@ export default function AccountApp() {
         {loadError ? <p className="account-alert is-alert" role="status">{loadError}</p> : null}
         {!booking ? (
           <p className="account-alert is-alert" role="status">{owned ? "Riwayat pembelian sudah lewat 3 minggu setelah Final G-Drive, jadi tidak bisa diakses lagi." : "Membuka booking milikmu."}</p>
-        ) : path === "/akun/foto" ? (
+        ) : path === "/akun/foto" || path === "/akun/ulasan" ? (
           <PhotoReview booking={booking} picks={bookingPicks} onToggle={togglePick} onNote={updateNote} onSelectMany={selectMany} />
-        ) : path === "/akun/ulasan" ? (
-          <ReviewPage booking={booking} />
         ) : path === "/akun/kelola" ? (
           <AccountSettings session={session} onSession={setSession} />
         ) : (
@@ -613,6 +771,7 @@ export default function AccountApp() {
             dpAsked={Boolean(dpAsked[booking.id])}
             onPay={payDp}
             onChoose={chooseBooking}
+            onPaid={(record) => setOwned((current) => toView(record, current?.stage || 1))}
           />
         )}
       </main>

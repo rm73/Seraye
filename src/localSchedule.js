@@ -1,4 +1,4 @@
-import { buildBookingId, buildMockId, isActiveWhatsApp, isGoogleMapsLink, makeAccessCode, sameCode } from "./booking";
+import { buildBookingId, buildMockId, clampBookingFee, isActiveWhatsApp, isGoogleMapsLink, makeAccessCode, sameCode } from "./booking";
 import { packages } from "./data";
 import {
   addMinutes,
@@ -245,6 +245,7 @@ function buildRecord(input, existing) {
   const name = cleanText(input.name, 80);
   const whatsapp = cleanText(input.whatsapp, 20);
   const location = cleanText(input.location, 160);
+  if (location.length < 3) throw new Error("Lokasi titik temu wajib diisi.");
   if (name.length < 3) throw new Error("Nama lengkap minimal 3 karakter.");
   if (!isActiveWhatsApp(whatsapp)) {
     throw new Error("Nomor WhatsApp belum valid. Pakai format 08… atau 628… (10–15 digit).");
@@ -303,6 +304,20 @@ export function matchClientBooking(phone, code) {
   const key = phoneKey(phone);
   if (!key || !sameCode(code, code)) return null;
   return readState().bookings.find((booking) => phoneKey(booking.whatsapp) === key && sameCode(booking.accessCode, code)) || null;
+}
+
+export function recordClientDp(phone, code, input) {
+  const state = readState();
+  const current = state.bookings.find((booking) => phoneKey(booking.whatsapp) === phoneKey(phone) && sameCode(booking.accessCode, code));
+  if (!current) throw new Error("Booking tidak ditemukan.");
+  const selected = findPackage(current.packageId);
+  const record = {
+    ...current,
+    bookingFee: clampBookingFee(current.totalPrice, selected?.includesMua, input?.bookingFee),
+    paymentStatus: "dp",
+  };
+  const next = writeState(saveBooking(state, record));
+  return { booking: next.bookings.find((item) => item.id === current.id) };
 }
 
 export function createClientBooking(input) {

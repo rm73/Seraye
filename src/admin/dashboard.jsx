@@ -1,5 +1,4 @@
 import { useMemo, useState } from "react";
-import { averageRating } from "../feedback";
 import { isActiveWhatsApp } from "../booking";
 import { fullIntervals, photographerLabel } from "../schedule";
 import { readPhotoMeta, savePhotoMeta } from "./store";
@@ -42,7 +41,6 @@ function dayTone(stamp, bookings, blocks, photographers, selected) {
 
 export function DashboardPage({
   schedule,
-  reviews,
   onSaveBlock,
   onDeleteBlock,
   onSavePhotographer,
@@ -58,7 +56,6 @@ export function DashboardPage({
   const [photoDraft, setPhotoDraft] = useState(null);
   const [photoError, setPhotoError] = useState("");
   const [photoPending, setPhotoPending] = useState(null);
-  const [showReviews, setShowReviews] = useState(false);
   const meta = readPhotoMeta();
   const cells = monthCells(`${month}-01`);
   const [year, monthNumber] = month.split("-").map(Number);
@@ -73,8 +70,6 @@ export function DashboardPage({
   const monthPrefix = today.slice(0, 7);
   const freshClients = schedule.bookings.filter((booking) => String(booking.createdAt || booking.date || "").startsWith(monthPrefix));
   const finished = schedule.bookings.filter((booking) => booking.date && booking.date < today).length;
-  const score = averageRating(reviews, "service");
-  const visibleReviews = showReviews ? reviews : reviews.slice(0, 2);
 
   const assignmentCount = useMemo(() => {
     const counts = {};
@@ -269,33 +264,6 @@ export function DashboardPage({
                 <button type="button" className="v2-btn v2-btn-line" onClick={() => { setPhotoError(""); setPhotoDraft({ ...item, specialty: meta[item.id]?.specialty || item.notes || "", quota: meta[item.id]?.quota || "3 sesi/hari" }); }}>Ubah</button>
                 <button type="button" className="v2-btn v2-btn-line" onClick={() => setPhotoPending(item)}>Hapus</button>
               </div>
-            </article>
-          ))}
-        </div>
-      </section>
-
-      <section className="v2-card">
-        <header className="v2-card-head">
-          <h2>
-            Penilaian pelanggan
-            {reviews.length ? <span className="v2-score"><Icon name="star" /> {score || "—"} · {reviews.length} ulasan</span> : null}
-          </h2>
-          {reviews.length > 2 ? (
-            <button type="button" className="v2-text-btn" onClick={() => setShowReviews((value) => !value)}>
-              {showReviews ? "Lihat lebih sedikit" : "Lihat semua"}
-            </button>
-          ) : null}
-        </header>
-        <div className="v2-reviews">
-          {reviews.length === 0 ? <p className="v2-empty">Belum ada penilaian. Pelanggan mengisi lewat halaman Penilaian.</p> : null}
-          {visibleReviews.map((item) => (
-            <article key={item.id || item.createdAt}>
-              <header>
-                <strong>{item.name || "Pelanggan"}</strong>
-                <span>{item.packageName || "Ulasan situs"}</span>
-                <em>{"★".repeat(Number(item.service) || 0)}{"☆".repeat(Math.max(0, 5 - (Number(item.service) || 0)))}</em>
-              </header>
-              <p>{item.message || "—"}</p>
             </article>
           ))}
         </div>

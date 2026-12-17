@@ -143,6 +143,18 @@ export function Icon({ name }) {
       </svg>
     );
   }
+  if (name === "grip") {
+    return (
+      <svg {...common} stroke="none" fill="currentColor">
+        <circle cx="9" cy="7" r="1.25" />
+        <circle cx="15" cy="7" r="1.25" />
+        <circle cx="9" cy="12" r="1.25" />
+        <circle cx="15" cy="12" r="1.25" />
+        <circle cx="9" cy="17" r="1.25" />
+        <circle cx="15" cy="17" r="1.25" />
+      </svg>
+    );
+  }
   if (name === "lock") {
     return (
       <svg {...common}>

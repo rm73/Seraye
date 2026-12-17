@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { buildMockId, isActiveWhatsApp, isGoogleMapsLink, makeAccessCode, sameCode } from "../src/booking.js";
+import { buildMockId, clampBookingFee, isActiveWhatsApp, isGoogleMapsLink, makeAccessCode, sameCode } from "../src/booking.js";
 import { packages } from "../src/data.js";
 import {
   addMinutes,
@@ -165,6 +165,9 @@ function buildRecord(input, existing) {
   const name = cleanText(input.name, 80);
   const whatsapp = cleanText(input.whatsapp, 20);
   const location = cleanText(input.location, 160);
+  if (location.length < 3) {
+    throw Object.assign(new Error("Lokasi titik temu wajib diisi."), { status: 400 });
+  }
   if (name.length < 3) {
     throw Object.assign(new Error("Nama lengkap minimal 3 karakter."), { status: 400 });
   }
@@ -535,7 +538,41 @@ async function handleAdminMocks(req, res) {
   return send(res, 405, { message: "Metode tidak didukung." });
 }
 
+function maskClientName(name) {
+  const text = cleanText(name, 80);
+  if (!text) return "";
+  return `${Array.from(text)[0]}***`;
+}
+
+function publicFeedback(item) {
+  return {
+    id: item.id,
+    service: item.service,
+    website: item.website,
+    message: item.message || "",
+    packageName: item.packageName || "",
+    name: maskClientName(item.name),
+    createdAt: item.createdAt,
+    featured: true,
+  };
+}
+
 async function handleFeedback(req, res) {
+  if (req.method === "GET") {
+    const state = await readState();
+    const feedback = (state.feedback || []).filter((item) => item.featured).map(publicFeedback);
+    return send(res, 200, { feedback });
+  }
+  if (req.method === "PUT") {
+    if (!isAdmin(req)) return send(res, 401, { message: "Sesi admin berakhir. Masuk lagi." });
+    const body = await readBody(req);
+    const id = cleanText(body.id, 40);
+    const next = await updateState((state) => ({
+      ...state,
+      feedback: (state.feedback || []).map((item) => (item.id === id ? { ...item, featured: Boolean(body.featured) } : item)),
+    }));
+    return send(res, 200, { feedback: next.feedback });
+  }
   if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
   const body = await readBody(req);
   const service = Number(body.service);
@@ -548,6 +585,9 @@ async function handleFeedback(req, res) {
     service,
     website,
     message: cleanText(body.message, 1000),
+    name: cleanText(body.name, 80),
+    packageName: cleanText(body.packageName, 80),
+    featured: false,
     createdAt: new Date().toISOString(),
   };
   const next = await updateState((state) => ({
@@ -662,6 +702,26 @@ async function handleClientLogin(req, res) {
   });
 }
 
+async function handleClientDp(req, res) {
+  if (req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
+  const token = readToken(req);
+  if (token?.role !== "client" || !token.bookingId) return send(res, 401, { message: "Sesi klien berakhir. Masuk lagi." });
+  const body = await readBody(req);
+  const next = await updateState((state) => {
+    const booking = (state.bookings || []).find((item) => item.id === token.bookingId && phoneKey(item.whatsapp) === token.phone);
+    if (!booking) throw Object.assign(new Error("Booking tidak ditemukan."), { status: 404 });
+    const selected = packages.find((item) => item.id === booking.packageId);
+    const record = {
+      ...booking,
+      bookingFee: clampBookingFee(booking.totalPrice, selected?.includesMua, body.bookingFee),
+      paymentStatus: "dp",
+    };
+    return saveBooking(state, record);
+  });
+  const saved = next.bookings.find((item) => item.id === token.bookingId);
+  return send(res, 200, { booking: saved });
+}
+
 async function handleClientSession(req, res) {
   const token = readToken(req);
   if (token?.role !== "client" || !token.bookingId) return send(res, 401, { message: "Sesi klien berakhir. Masuk lagi." });
@@ -727,6 +787,7 @@ const routes = {
   "/api/bookings": handleClientBooking,
   "/api/client/login": handleClientLogin,
   "/api/client/booking": handleClientSession,
+  "/api/client/dp": handleClientDp,
   "/api/feedback": handleFeedback,
   "/api/admin/schedule": handleAdminSchedule,
   "/api/admin/bookings": handleAdminBookings,

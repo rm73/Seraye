@@ -9,13 +9,14 @@ import {
   shiftStamp,
   todayStamp,
 } from "./booking";
-import { createClientBooking, loadAvailability } from "./api";
+import { createClientBooking, loadAvailability, loadPublicFeedback } from "./api";
 import { MUA_DP, packages as sourcePackages, PHOTO_ADDON, STANDARD_DP, terms } from "./data";
 import { readCatalog, readCatalogPackages, readFaq, readNews, readPortfolio } from "./admin/store";
-import { fileToProof, savePaymentProof } from "./paymentProofs";
+import { maskClientName } from "./feedback";
 import { publishedTestimonials, submitTestimonial } from "./testimonials";
 import { addMinutes, normalizeTime, packageMinutes, slotStatus } from "./schedule";
 import { SERAYE_WHATSAPP } from "./config";
+import { downloadInvoice, formatSessionDate, invoiceLines } from "./invoice";
 import { readSession } from "./session";
 
 const defaultPackageId = "sekejap";
@@ -218,6 +219,76 @@ function NewsGrid({ posts, onOpen }) {
   );
 }
 
+function ReviewCards() {
+  const [cards, setCards] = useState([]);
+  const [index, setIndex] = useState(0);
+
+  useEffect(() => {
+    let ignore = false;
+    loadPublicFeedback()
+      .then((list) => {
+        if (!ignore) {
+          const named = (Array.isArray(list) ? list : []).filter((item) => String(item.name || "").trim());
+          setCards(named);
+        }
+      })
+      .catch(() => {
+        if (!ignore) setCards([]);
+      });
+    return () => {
+      ignore = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (cards.length < 4) return undefined;
+    const timer = window.setInterval(() => {
+      setIndex((current) => (current + 1) % cards.length);
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [cards.length]);
+
+  if (!cards.length) return null;
+  const visibleCount = Math.min(3, cards.length);
+  const visible = Array.from({ length: visibleCount }, (_, offset) => cards[(index + offset) % cards.length]);
+
+  return (
+    <section className="review-lane" aria-roledescription="carousel" aria-label="Penilaian klien">
+      <p className="eyebrow">Penilaian klien</p>
+      <div className="review-row">
+        {visible.map((card, cardIndex) => {
+          const stars = Math.max(0, Math.min(5, Number(card.service) || 0));
+          const client = maskClientName(card.name);
+          return (
+            <article className="review-que" key={card.id || cardIndex} aria-live="polite">
+              {card.packageName ? <p>{card.packageName}</p> : null}
+              <div className="review-score">
+                <span>({stars}/5)</span>
+                <strong aria-label={`${stars} dari 5 bintang`}>{"★".repeat(stars)}{"☆".repeat(5 - stars)}</strong>
+              </div>
+              {card.message ? <blockquote>{card.message}</blockquote> : null}
+              {client ? <span className="review-name">{client}</span> : null}
+            </article>
+          );
+        })}
+      </div>
+      {cards.length > 3 ? (
+        <div className="review-dots">
+          {cards.map((item, dot) => (
+            <button
+              key={item.id || dot}
+              type="button"
+              className={dot === index ? "is-on" : ""}
+              aria-label={`Penilaian ${dot + 1}`}
+              onClick={() => setIndex(dot)}
+            />
+          ))}
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [clientSession] = useState(() => readSession());
@@ -235,9 +306,9 @@ export default function App() {
   const [hairStyle, setHairStyle] = useState("");
   const [muaAddress, setMuaAddress] = useState("");
   const [muaMap, setMuaMap] = useState("");
-  const [dpChoice, setDpChoice] = useState(0);
   const [botField, setBotField] = useState("");
   const [receipt, setReceipt] = useState(null);
+  const [codeCopied, setCodeCopied] = useState(false);
   const openedAt = useRef(Date.now());
   const [openFaqs, setOpenFaqs] = useState(() => new Set());
   const [showTop, setShowTop] = useState(false);
@@ -249,9 +320,6 @@ export default function App() {
   const [panning, setPanning] = useState(false);
   const [copied, setCopied] = useState(false);
   const [agreed, setAgreed] = useState(false);
-  const [proof, setProof] = useState(null);
-  const [proofError, setProofError] = useState("");
-  const [amountCopied, setAmountCopied] = useState(false);
   const [stories, setStories] = useState(() => publishedTestimonials());
   const [storyName, setStoryName] = useState("");
   const [storyMessage, setStoryMessage] = useState("");
@@ -283,9 +351,7 @@ export default function App() {
   const needsMuaFields = Boolean(selected.includesMua);
   const photoFee = extraPhotos * PHOTO_ADDON;
   const totalPrice = selected.price + photoFee;
-  const minDp = needsMuaFields ? MUA_DP : STANDARD_DP;
-  const maxDp = Math.max(minDp, Math.floor(totalPrice * 0.8));
-  const bookingFee = Math.min(maxDp, Math.max(minDp, dpChoice || minDp));
+  const bookingFee = needsMuaFields ? MUA_DP : STANDARD_DP;
   const balance = Math.max(totalPrice - bookingFee, 0);
   const today = todayStamp();
   const makeupMin = date ? (shiftStamp(date, -3) > today ? shiftStamp(date, -3) : today) : today;
@@ -296,6 +362,7 @@ export default function App() {
     if (!isActiveWhatsApp(whatsapp)) items.push({ key: "whatsapp", label: "Nomor WhatsApp" });
     if (!date || date < earliestDate) items.push({ key: "date", label: "Tanggal sesi (minimal 3 hari dari hari ini)" });
     if (!startTime) items.push({ key: "start", label: "Jam mulai pemotretan" });
+    if (location.trim().length < 3) items.push({ key: "location", label: "Lokasi titik temu" });
     if (needsMuaFields) {
       const makeupLate = Boolean(date) && makeupDate > date;
       const makeupEarly = makeupDate && makeupDate < makeupMin;
@@ -308,11 +375,10 @@ export default function App() {
       if (!isGoogleMapsLink(muaMap)) items.push({ key: "muaMap", label: "Google Maps (tautan https://maps.app.goo.gl/ atau google.com/maps)" });
     }
     return items;
-  }, [date, earliestDate, hairStyle, makeupDate, makeupMin, makeupTime, muaAddress, muaMap, name, needsMuaFields, startTime, whatsapp]);
+  }, [date, earliestDate, hairStyle, location, makeupDate, makeupMin, makeupTime, muaAddress, muaMap, name, needsMuaFields, startTime, whatsapp]);
 
   const ready = missing.length === 0;
-  const proofReady = Boolean(proof?.src);
-  const canSubmitBooking = ready && agreed && proofReady;
+  const canSubmitBooking = ready && agreed;
   const invalid = (key) => attempted && missing.some((item) => item.key === key);
   const bookingId = ready
     ? buildBookingId({ date, startTime, code: selected.code })
@@ -581,15 +647,28 @@ export default function App() {
         muaMap: needsMuaFields ? muaMap : "",
         totalPrice,
         bookingFee,
-        paymentStatus: "dp",
-        paymentProofName: proof?.name || "",
+        paymentStatus: "belum",
       });
-      if (proof?.src) savePaymentProof(bookingId, proof);
       const data = await loadAvailability();
       setSchedule(data);
       const booking = saved?.booking;
       if (booking?.accessCode) {
-        setReceipt({ id: booking.id, code: booking.accessCode, name: booking.name });
+        setReceipt({
+          id: booking.id,
+          code: booking.accessCode,
+          name: booking.name,
+          whatsapp: booking.whatsapp,
+          date: booking.date,
+          startTime: booking.startTime,
+          location: booking.location,
+          packageName: booking.packageName,
+          totalPrice: booking.totalPrice,
+          bookingFee: booking.bookingFee,
+          createdAt: booking.createdAt,
+        });
+        requestAnimationFrame(() => {
+          document.getElementById("booking-invoice")?.scrollIntoView({ block: "center" });
+        });
       }
       return booking || true;
     } catch (reason) {
@@ -603,7 +682,7 @@ export default function App() {
   async function continueWhatsApp() {
     const saved = await recordBooking("whatsapp");
     if (!saved) return;
-    const codeLine = saved.accessCode ? `\n\nKode akses: ${saved.accessCode}\nMasuk website dengan nomor WhatsApp dan kode ini.` : "";
+    const codeLine = saved.accessCode ? `\n\nKode booking: ${saved.accessCode}\nMasuk di website dengan nomor WhatsApp dan kode ini.` : "";
     window.open(buildWhatsAppUrl(`${message}${codeLine}`), "_blank", "noopener");
   }
 
@@ -641,7 +720,6 @@ export default function App() {
             <button type="button" onClick={() => closeMenuAndGo("paket")}>
               Katalog
             </button>
-            <a href="/feedback">Penilaian</a>
             <a className="btn btn-account" href={clientSession ? "/akun" : "/masuk"}>
               <svg viewBox="0 0 24 24" aria-hidden="true">
                 <circle cx="12" cy="8" r="3.6" />
@@ -681,6 +759,7 @@ export default function App() {
         <section className="catalog" id="paket">
           {catalogBoards.map((category) => (
             <div className="catalog-block" key={category.id}>
+              {/semarak/i.test(category.name) ? <ReviewCards /> : null}
               <div className="catalog-title">
                 <h2>{category.name}</h2>
               </div>
@@ -897,8 +976,9 @@ export default function App() {
                 </label>
               </div>
               <label>
-                Lokasi titik temu (opsional)
+                Lokasi titik temu
                 <input
+                  className={invalid("location") ? "invalid" : ""}
                   value={location}
                   onChange={(event) => {
                     setLocation(event.target.value);
@@ -906,6 +986,7 @@ export default function App() {
                   }}
                   placeholder="jl. telekomunikasi no 1 atau Area kampus universitas outdoor"
                   spellCheck={false}
+                  required
                 />
               </label>
               <label>
@@ -962,82 +1043,50 @@ export default function App() {
                 </ul>
               </div>
 
+              {receipt ? (
               <div className="pay-guide">
-                <p>Tata cara pembayaran</p>
-                <ol>
-                  <li>Copy nominal pembayaran di bawah ini.</li>
-                  <li>Scan QRIS di bawah ini (bisa ke semua bank atau e-wallet). Pastikan tujuan a/n Seraye Moments.</li>
-                  <li>Setelah pembayaran berhasil, unggah bukti di bagian Upload Bukti Pembayaran.</li>
-                  <li>Setelah membayar, kamu menyetujui semua persyaratan dan ketentuan yang berlaku di Seraye Moments.</li>
-                  <li>Setelah berhasil, website mengarahkan ke WhatsApp admin Seraye. Mohon teruskan chat untuk mengonfirmasi booking.</li>
-                </ol>
-                {receipt ? (
-                  <p className="account-alert is-ready" role="status">
-                    Booking berhasil untuk {receipt.name}. Kode akses {receipt.code}. Simpan kode ini bersama nomor WhatsApp untuk masuk, kurasi, dan unduh foto.
-                  </p>
-                ) : null}
-                <label className="dp-range">
-                  Nominal DP, bisa dinaikkan sampai 80%
-                  <input
-                    type="range"
-                    min={minDp}
-                    max={maxDp}
-                    step={10000}
-                    value={bookingFee}
-                    onChange={(event) => setDpChoice(Number(event.target.value))}
-                  />
-                </label>
-                <div className="pay-amount">
-                  <span>Nominal DP</span>
-                  <strong>{rupiah(bookingFee)}</strong>
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      try {
-                        await navigator.clipboard.writeText(String(bookingFee));
-                        setAmountCopied(true);
-                      } catch {
-                        setAmountCopied(false);
-                      }
-                    }}
-                  >
-                    {amountCopied ? "Nominal tersalin" : "Salin nominal"}
-                  </button>
-                </div>
-                <img
-                  className="pay-qris"
-                  src="/assets/qris.png"
-                  alt="QRIS Seraye Moments"
-                  onError={(event) => {
-                    event.currentTarget.replaceWith(Object.assign(document.createElement("p"), {
-                      className: "hint",
-                      textContent: "QRIS belum dipasang. Letakkan gambar di public/assets/qris.png.",
-                    }));
-                  }}
-                />
-                <label className="pay-upload">
-                  Upload Bukti Pembayaran
-                  <input
-                    type="file"
-                    accept="image/*"
-                    onChange={async (event) => {
-                      const file = event.target.files?.[0];
-                      setProofError("");
-                      if (!file) return;
-                      try {
-                        setProof(await fileToProof(file));
-                      } catch (reason) {
-                        setProof(null);
-                        setProofError(reason.message);
-                      }
-                    }}
-                  />
-                </label>
-                {proof ? <p className="pay-proof-name">Bukti terpilih: {proof.name}</p> : null}
-                {proof?.src ? <img className="pay-proof" src={proof.src} alt="Pratinjau bukti pembayaran" /> : null}
-                {proofError ? <p className="field-error">{proofError}</p> : null}
-                <p className="pay-thanks">Kami ucapkan terima kasih telah memilih kami.</p>
+                  <article className="invoice-card" id="booking-invoice" aria-label="Invoice booking">
+                    <header>
+                      <div>
+                        <p>Seraye Moments</p>
+                        <h3>Invoice DP</h3>
+                      </div>
+                      <strong>{formatSessionDate(receipt.createdAt)}</strong>
+                    </header>
+                    <dl className="invoice-rows">
+                      {invoiceLines(receipt).map(([label, value]) => (
+                        <div key={label}>
+                          <dt>{label}</dt>
+                          <dd>{value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                    <div className="invoice-code">
+                      <span>Kode booking</span>
+                      <b>{receipt.code}</b>
+                      <p>Simpan kode ini. Masuk dengan nomor WhatsApp dan kode booking untuk membayar DP. Kode hanya membuka booking ini.</p>
+                    </div>
+                    <div className="invoice-actions">
+                      <button type="button" className="pay-copy" onClick={() => downloadInvoice(receipt)}>Unduh invoice</button>
+                      <button
+                        type="button"
+                        className={codeCopied ? "pay-copy is-copied" : "pay-copy"}
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(receipt.code);
+                            setCodeCopied(true);
+                          } catch {
+                            setCodeCopied(false);
+                          }
+                        }}
+                      >
+                        {codeCopied ? "Kode tersalin" : "Salin kode"}
+                      </button>
+                      <a href="/masuk">Masuk ke akun</a>
+                    </div>
+                  </article>
               </div>
+              ) : null}
 
               <label className={attempted && !agreed ? "terms-check is-invalid" : "terms-check"}>
                 <input type="checkbox" checked={agreed} onChange={(event) => setAgreed(event.target.checked)} required />
@@ -1078,7 +1127,6 @@ export default function App() {
                     {missing.map((item) => (
                       <li key={item.key}>{item.label}</li>
                     ))}
-                    {!proofReady ? <li>Upload bukti pembayaran</li> : null}
                     {!agreed ? <li>Persetujuan syarat dan ketentuan</li> : null}
                   </ul>
                 </div>

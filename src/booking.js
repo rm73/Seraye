@@ -1,7 +1,16 @@
 import { SERAYE_WHATSAPP } from "./config.js";
+import { MUA_DP, STANDARD_DP } from "./data.js";
 
 export function rupiah(amount) {
   return `Rp${Number(amount).toLocaleString("id-ID")}`;
+}
+
+export function clampBookingFee(totalPrice, includesMua, requested) {
+  const min = includesMua ? MUA_DP : STANDARD_DP;
+  const max = Math.max(min, Math.floor(Number(totalPrice) * 0.8) || min);
+  const raw = Number(requested);
+  const stepped = Math.round((Number.isFinite(raw) ? raw : min) / 10000) * 10000;
+  return Math.min(max, Math.max(min, stepped));
 }
 
 export function makeAccessCode() {

@@ -1,6 +1,6 @@
 import { readProgress, setStage } from "./admin/store";
 import { matchClientBooking } from "./localSchedule";
-import { saveFeedback } from "./feedback";
+import { publishedFeedback, readFeedback, saveFeedback, setFeatured, withFeatured } from "./feedback";
 import * as localSchedule from "./localSchedule";
 
 const TOKEN_KEY = "seraye-admin-token";
@@ -174,6 +174,11 @@ export async function loginClient({ phone, code }) {
   return request("/api/client/login", { method: "POST", body: { phone, code } });
 }
 
+export async function submitClientDp(session, body) {
+  if (await usesLocalStore()) return localSchedule.recordClientDp(session.identity, session.gate, body);
+  return request("/api/client/dp", { method: "POST", body, auth: true, token: session.clientToken });
+}
+
 export async function loadMyBooking(session) {
   if (!session?.bookingId) throw new Error("Sesi klien berakhir. Masuk lagi.");
   if (await usesLocalStore()) {
@@ -203,6 +208,41 @@ export async function saveProgress(id, stage, asPhotographer = false) {
     },
     () => request("/api/progress", { method: "POST", body: { id, stage }, auth: true }),
   );
+}
+
+export function combineFeedback(serverItems) {
+  const map = new Map();
+  const remote = Array.isArray(serverItems) ? serverItems : [];
+  [...remote, ...readFeedback()].forEach((item) => {
+    if (item?.id) map.set(item.id, { ...(map.get(item.id) || {}), ...item });
+  });
+  return withFeatured([...map.values()]);
+}
+
+export async function featureFeedback(id, featured) {
+  setFeatured(id, featured);
+  if (await usesLocalStore()) return { local: true };
+  try {
+    return await request("/api/feedback", { method: "PUT", body: { id, featured }, auth: true });
+  } catch (error) {
+    if (storageMissing(error) || /tidak ditemukan/i.test(error?.message || "")) return { local: true };
+    throw error;
+  }
+}
+
+export async function loadPublicFeedback() {
+  if (await usesLocalStore()) return publishedFeedback();
+  try {
+    const data = await request("/api/feedback");
+    const remote = Array.isArray(data.feedback) ? data.feedback : [];
+    const map = new Map();
+    [...remote, ...publishedFeedback()].forEach((item) => {
+      if (item?.id) map.set(item.id, { ...(map.get(item.id) || {}), ...item, featured: true });
+    });
+    return [...map.values()];
+  } catch {
+    return publishedFeedback();
+  }
 }
 
 export async function submitFeedback(entry) {

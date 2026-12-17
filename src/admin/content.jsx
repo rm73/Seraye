@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { rupiah } from "../booking";
 import { isPhone, phoneDigits } from "../session";
 import {
@@ -351,11 +351,61 @@ export function FaqPage() {
   const [draft, setDraft] = useState(null);
   const [category, setCategory] = useState(null);
   const [pending, setPending] = useState(null);
+  const [dragId, setDragId] = useState("");
+  const faqRef = useRef(faq);
+  const dragRef = useRef(null);
+  faqRef.current = faq;
+
+  function reorder(groupId, fromId, toId) {
+    if (!fromId || !toId || fromId === toId) return;
+    setFaq(faqRef.current.map((entry) => {
+      if (entry.id !== groupId) return entry;
+      const items = entry.items.slice();
+      const from = items.findIndex((item) => item.id === fromId);
+      const to = items.findIndex((item) => item.id === toId);
+      if (from < 0 || to < 0 || from === to) return entry;
+      const [moved] = items.splice(from, 1);
+      items.splice(to, 0, moved);
+      return { ...entry, items };
+    }));
+  }
+
+  function startDrag(event, groupId, itemId) {
+    const action = event.target.closest("button");
+    if ((action && !action.classList.contains("v2-grip")) || event.button !== 0) return;
+    event.preventDefault();
+    const card = event.currentTarget;
+    const originX = event.clientX;
+    const originY = event.clientY;
+    dragRef.current = { groupId, id: itemId };
+
+    function move(ev) {
+      const current = dragRef.current;
+      if (!current) return;
+      if (!card.style.pointerEvents) {
+        if (Math.hypot(ev.clientX - originX, ev.clientY - originY) < 4) return;
+        card.style.pointerEvents = "none";
+        setDragId(itemId);
+      }
+      const hit = document.elementsFromPoint(ev.clientX, ev.clientY).find((node) => node.closest?.("[data-faq-id]"))?.closest("[data-faq-id]");
+      if (!hit || hit.dataset.groupId !== current.groupId) return;
+      reorder(current.groupId, current.id, hit.dataset.faqId);
+    }
+    function end() {
+      card.style.pointerEvents = "";
+      dragRef.current = null;
+      setDragId("");
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+    }
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+  }
 
   return (
     <div className="v2-stack">
       <div className="v2-page-intro">
-        <p>Kelompokkan pertanyaan yang tampil di halaman utama.</p>
+        <p>Kelompokkan pertanyaan yang tampil di halaman utama. Seret kartu untuk mengubah urutan.</p>
         <button type="button" className="v2-btn v2-btn-forest" onClick={() => setCategory("")}><Icon name="plus" /> Tambah Kategori</button>
       </div>
       {faq.map((group) => (
@@ -368,27 +418,20 @@ export function FaqPage() {
             </div>
           </header>
           <div className="v2-faq-list">
-            {group.items.map((item, index) => (
-              <article key={item.id}>
+            {group.items.map((item) => (
+              <article
+                key={item.id}
+                data-faq-id={item.id}
+                data-group-id={group.id}
+                className={dragId === item.id ? "is-dragging" : ""}
+                onPointerDown={(event) => startDrag(event, group.id, item.id)}
+              >
                 <div>
                   <strong>{item.question}</strong>
                   <p>{item.answer}</p>
                 </div>
                 <div className="v2-actions">
-                  <button type="button" aria-label="Naikkan pertanyaan" disabled={index === 0} onClick={() => setFaq(faq.map((entry) => {
-                    if (entry.id !== group.id || index === 0) return entry;
-                    const items = entry.items.slice();
-                    const [moved] = items.splice(index, 1);
-                    items.splice(index - 1, 0, moved);
-                    return { ...entry, items };
-                  }))}>Naik</button>
-                  <button type="button" aria-label="Turunkan pertanyaan" disabled={index === group.items.length - 1} onClick={() => setFaq(faq.map((entry) => {
-                    if (entry.id !== group.id || index === entry.items.length - 1) return entry;
-                    const items = entry.items.slice();
-                    const [moved] = items.splice(index, 1);
-                    items.splice(index + 1, 0, moved);
-                    return { ...entry, items };
-                  }))}>Turun</button>
+                  <button type="button" className="v2-grip" aria-label={`Seret ${item.question}`}><Icon name="grip" /></button>
                   <button type="button" aria-label="Ubah pertanyaan" onClick={() => setDraft({ groupId: group.id, ...item })}><Icon name="pencil" /></button>
                   <button type="button" aria-label="Hapus pertanyaan" onClick={() => setPending({ kind: "item", group, item })}><Icon name="trash" /></button>
                 </div>
