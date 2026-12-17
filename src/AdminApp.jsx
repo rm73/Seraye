@@ -166,6 +166,7 @@ export default function AdminApp() {
   const [editRequest, setEditRequest] = useState(null);
   const [accountStamp, setAccountStamp] = useState(0);
   const hydrated = useRef(false);
+  const lastError = useRef("");
 
   async function refresh() {
     const data = await loadAdminSchedule();
@@ -228,13 +229,15 @@ export default function AdminApp() {
   async function run(action, success) {
     setError("");
     setNotice("");
+    lastError.current = "";
     try {
       const result = await action();
       await refresh();
       if (success) setNotice(success);
       return result ?? true;
     } catch (reason) {
-      setError(reason.message);
+      lastError.current = reason.message || "Permintaan gagal.";
+      setError(lastError.current);
       if (!adminToken()) setAuthed(false);
       return null;
     }
@@ -247,10 +250,12 @@ export default function AdminApp() {
       const list = saved?.photographers || [];
       const match = list.find((item) => payload.id && item.id === payload.id)
         || [...list].reverse().find((item) => item.phone === payload.phone && item.name === payload.name);
-      savedId = match?.id || payload.id || savedId;
+      savedId = saved?.photographer?.id || match?.id || payload.id || "";
+      if (!savedId) throw new Error("Fotografer tersimpan, tetapi ID dari database tidak terbaca.");
       return savedId;
     }, "Fotografer disimpan.");
-    return result ? savedId : "";
+    if (!result) throw new Error(lastError.current || "Fotografer belum tersimpan ke database.");
+    return savedId;
   }
 
   if (!authed) return <Login onSuccess={() => setAuthed(true)} />;
@@ -320,7 +325,10 @@ export default function AdminApp() {
           <UsersPage
             key={accountStamp}
             onCreatePhotographer={persistPhotographer}
-            onSync={(accounts) => run(() => saveServerAccounts(accounts), "Akun tersimpan.")}
+            onSync={async (accounts) => {
+              const saved = await run(() => saveServerAccounts(accounts), "Akun tersimpan.");
+              if (!saved) throw new Error(lastError.current || "Akun belum tersimpan ke database.");
+            }}
           />
         ) : null}
         {page === "catalog" ? <CatalogPage /> : null}

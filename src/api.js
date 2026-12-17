@@ -24,10 +24,19 @@ async function request(path, { method = "GET", body, auth = false, token = "" } 
     headers,
     body: body ? JSON.stringify(body) : undefined,
   });
-  const data = await response.json().catch(() => ({}));
+  const raw = await response.text();
+  let data = {};
+  if (raw) {
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      data = {};
+    }
+  }
   if (response.status === 401 && auth && !token) setAdminToken("");
   if (!response.ok) {
-    const error = new Error(data.message || "Permintaan gagal.");
+    const plain = raw && !raw.trim().startsWith("<") ? raw.trim().slice(0, 180) : "";
+    const error = new Error(data.message || plain || "Permintaan gagal.");
     error.status = response.status;
     throw error;
   }
@@ -190,7 +199,7 @@ export async function loadMyBooking(session) {
 }
 
 export function saveServerAccounts(accounts) {
-  return request("/api/admin/accounts", { method: "PUT", body: { accounts }, auth: true });
+  return request("/api/admin/accounts", { method: "POST", body: { accounts }, auth: true });
 }
 
 export function loadPhotographerSchedule() {

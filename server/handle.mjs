@@ -436,6 +436,7 @@ async function handleAdminPhotographers(req, res) {
     if (!isActiveWhatsApp(phone)) {
       return send(res, 400, { message: "Nomor WhatsApp belum valid. Pakai format 08… atau 628… (10–15 digit)." });
     }
+    let savedId = "";
     const next = await updateState((state) => {
       const current = normalizePhotographers(state.photographers);
       const requestedId = cleanText(body.id, 8).toUpperCase();
@@ -448,17 +449,22 @@ async function handleAdminPhotographers(req, res) {
           phone,
           notes: cleanText(body.notes, 240),
         };
+        savedId = requestedId;
         return { ...state, photographers: current };
       }
       let id = requestedId;
       if (!id) {
         const used = new Set(current.map((item) => item.id));
         id = "A";
-        while (used.has(id)) id = String.fromCharCode(id.charCodeAt(0) + 1);
+        while (used.has(id)) {
+          id = String.fromCharCode(id.charCodeAt(0) + 1);
+          if (id > "Z") throw Object.assign(new Error("Slot ID fotografer A–Z sudah penuh."), { status: 409 });
+        }
       }
       if (current.some((item) => item.id === id)) {
         throw Object.assign(new Error("ID fotografer sudah dipakai."), { status: 409 });
       }
+      savedId = id;
       return {
         ...state,
         photographers: current.concat({
@@ -469,7 +475,13 @@ async function handleAdminPhotographers(req, res) {
         }),
       };
     });
-    return send(res, 200, { photographers: next.photographers, bookings: next.bookings, blocks: next.blocks, mocks: next.mocks });
+    return send(res, 200, {
+      photographer: next.photographers.find((item) => item.id === savedId) || null,
+      photographers: next.photographers,
+      bookings: next.bookings,
+      blocks: next.blocks,
+      mocks: next.mocks,
+    });
   }
   if (req.method === "DELETE") {
     const id = cleanText(url.searchParams.get("id"), 8).toUpperCase();
@@ -614,7 +626,7 @@ function cleanAccount(item) {
 
 async function handleAdminAccounts(req, res) {
   if (!isAdmin(req)) return send(res, 401, { message: "Sesi admin berakhir. Masuk lagi." });
-  if (req.method !== "PUT") return send(res, 405, { message: "Metode tidak didukung." });
+  if (req.method !== "PUT" && req.method !== "POST") return send(res, 405, { message: "Metode tidak didukung." });
   const body = await readBody(req);
   if (!Array.isArray(body.accounts)) return send(res, 400, { message: "Daftar akun tidak valid." });
   const accounts = body.accounts.map(cleanAccount).filter((item) => item.id && item.name && item.phone);

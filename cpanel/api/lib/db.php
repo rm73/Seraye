@@ -107,6 +107,20 @@ function ensure_schema(PDO $pdo) {
           PRIMARY KEY (id)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
     );
+    $pdo->exec(
+        'CREATE TABLE IF NOT EXISTS accounts (
+          id VARCHAR(40) NOT NULL,
+          name VARCHAR(80) NOT NULL,
+          role VARCHAR(20) NOT NULL DEFAULT \'client\',
+          phone VARCHAR(20) NOT NULL,
+          password VARCHAR(80) NOT NULL DEFAULT \'\',
+          last_login_at VARCHAR(40) NOT NULL DEFAULT \'\',
+          locked TINYINT(1) NOT NULL DEFAULT 0,
+          photographer_id VARCHAR(8) NOT NULL DEFAULT \'\',
+          PRIMARY KEY (id),
+          KEY idx_accounts_phone (phone)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
+    );
     add_column_if_missing($pdo, 'bookings', 'payment_status', "VARCHAR(20) NOT NULL DEFAULT 'dp'");
     add_column_if_missing($pdo, 'bookings', 'sort_order', 'BIGINT NOT NULL DEFAULT 0');
     add_column_if_missing($pdo, 'mocks', 'session_date', "CHAR(10) NOT NULL DEFAULT ''");
@@ -222,12 +236,33 @@ function read_state(PDO $pdo) {
             'createdAt' => $row['created_at'],
         ];
     }
+    $accounts = [];
+    foreach ($pdo->query('SELECT * FROM accounts ORDER BY name ASC, id ASC')->fetchAll() as $row) {
+        $accounts[] = account_from_row($row);
+    }
     return [
         'bookings' => $bookings,
         'blocks' => $blocks,
         'feedback' => $feedback,
         'photographers' => $photographers,
         'mocks' => $mocks,
+        'accounts' => $accounts,
+    ];
+}
+
+function account_from_row(array $row) {
+    $role = isset($row['role']) ? $row['role'] : 'client';
+    if (!in_array($role, ['client', 'photographer', 'admin'], true)) $role = 'client';
+    return [
+        'id' => $row['id'],
+        'name' => $row['name'],
+        'role' => $role,
+        'phone' => $row['phone'],
+        'password' => $row['password'],
+        'lastLoginAt' => isset($row['last_login_at']) ? $row['last_login_at'] : '',
+        'online' => false,
+        'locked' => !empty($row['locked']),
+        'photographerId' => isset($row['photographer_id']) ? $row['photographer_id'] : '',
     ];
 }
 

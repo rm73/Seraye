@@ -398,6 +398,7 @@ export function saveAdminPhotographer(input, method) {
   }
   const current = normalizePhotographers(state.photographers);
   const requestedId = cleanText(input.id, 8).toUpperCase();
+  let savedId = requestedId;
   if (method === "PUT") {
     const index = current.findIndex((item) => item.id === requestedId);
     if (index < 0) throw new Error("Fotografer tidak ditemukan.");
@@ -412,9 +413,13 @@ export function saveAdminPhotographer(input, method) {
     if (!id) {
       const used = new Set(current.map((item) => item.id));
       id = "A";
-      while (used.has(id)) id = String.fromCharCode(id.charCodeAt(0) + 1);
+      while (used.has(id)) {
+        id = String.fromCharCode(id.charCodeAt(0) + 1);
+        if (id > "Z") throw new Error("Slot ID fotografer A–Z sudah penuh.");
+      }
     }
     if (current.some((item) => item.id === id)) throw new Error("ID fotografer sudah dipakai.");
+    savedId = id;
     current.push({
       id,
       name: cleanText(input.name, 80) || `Fotografer ${id}`,
@@ -423,7 +428,13 @@ export function saveAdminPhotographer(input, method) {
     });
   }
   const next = writeState({ ...state, photographers: current });
-  return { photographers: next.photographers, bookings: next.bookings, blocks: next.blocks, mocks: next.mocks };
+  return {
+    photographer: next.photographers.find((item) => item.id === savedId) || null,
+    photographers: next.photographers,
+    bookings: next.bookings,
+    blocks: next.blocks,
+    mocks: next.mocks,
+  };
 }
 
 export function deleteAdminPhotographer(id) {

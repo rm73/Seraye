@@ -295,13 +295,17 @@ export function DashboardPage({
                   setPhotoError("Nama dan nomor WhatsApp wajib valid. Pakai format 08… atau 628….");
                   return;
                 }
-                const savedId = await onSavePhotographer(
-                  { id: photoDraft.id, name: photoDraft.name.trim(), phone: photoDraft.phone.trim(), notes: photoDraft.specialty.trim() },
-                  photoDraft.id ? "PUT" : "POST",
-                );
-                if (!savedId) return;
-                savePhotoMeta(savedId, { specialty: photoDraft.specialty.trim(), quota: photoDraft.quota.trim() });
-                setPhotoDraft(null);
+                try {
+                  const savedId = await onSavePhotographer(
+                    { id: photoDraft.id, name: photoDraft.name.trim(), phone: photoDraft.phone.trim(), notes: photoDraft.specialty.trim() },
+                    photoDraft.id ? "PUT" : "POST",
+                  );
+                  if (!savedId) return;
+                  savePhotoMeta(savedId, { specialty: photoDraft.specialty.trim(), quota: photoDraft.quota.trim() });
+                  setPhotoDraft(null);
+                } catch (reason) {
+                  setPhotoError(reason.message || "Permintaan gagal.");
+                }
               }}
               >
                 Simpan Perubahan

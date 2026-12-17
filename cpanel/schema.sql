@@ -71,3 +71,16 @@ CREATE TABLE IF NOT EXISTS feedback (
   created_at VARCHAR(40) NOT NULL,
   PRIMARY KEY (id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS accounts (
+  id VARCHAR(40) NOT NULL,
+  name VARCHAR(80) NOT NULL,
+  role VARCHAR(20) NOT NULL DEFAULT 'client',
+  phone VARCHAR(20) NOT NULL,
+  password VARCHAR(80) NOT NULL DEFAULT '',
+  last_login_at VARCHAR(40) NOT NULL DEFAULT '',
+  locked TINYINT(1) NOT NULL DEFAULT 0,
+  photographer_id VARCHAR(8) NOT NULL DEFAULT '',
+  PRIMARY KEY (id),
+  KEY idx_accounts_phone (phone)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

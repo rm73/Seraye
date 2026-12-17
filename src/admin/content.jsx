@@ -50,23 +50,30 @@ export function UsersPage({ onCreatePhotographer, onSync }) {
       setError("Nomor ini sudah dipakai akun lain.");
       return;
     }
-    let photographerId = draft.photographerId || "";
-    if (draft.role === "photographer") {
-      const created = await onCreatePhotographer({
-        id: photographerId,
-        name: draft.name.trim(),
-        phone: draft.phone.trim(),
-        notes: "",
-      }, photographerId ? "PUT" : "POST");
-      if (!created) return;
-      photographerId = created;
+    try {
+      let photographerId = draft.photographerId || "";
+      if (draft.role === "photographer") {
+        const created = await onCreatePhotographer({
+          id: photographerId,
+          name: draft.name.trim(),
+          phone: draft.phone.trim(),
+          notes: "",
+        }, photographerId ? "PUT" : "POST");
+        if (!created) {
+          setError("Fotografer belum tersimpan ke database.");
+          return;
+        }
+        photographerId = created;
+      }
+      const next = draft.id
+        ? accounts.map((item) => (item.id === draft.id ? { ...item, ...draft, name: draft.name.trim(), photographerId } : item))
+        : accounts.concat({ ...draft, id: uid("acc"), name: draft.name.trim(), photographerId, lastLoginAt: "", online: false, locked: false });
+      setAccounts(next);
+      if (onSync) await onSync(next);
+      setDraft(null);
+    } catch (reason) {
+      setError(reason.message || "Permintaan gagal.");
     }
-    const next = draft.id
-      ? accounts.map((item) => (item.id === draft.id ? { ...item, ...draft, name: draft.name.trim(), photographerId } : item))
-      : accounts.concat({ ...draft, id: uid("acc"), name: draft.name.trim(), photographerId, lastLoginAt: "", online: false, locked: false });
-    setAccounts(next);
-    if (onSync) await onSync(next);
-    setDraft(null);
   }
 
   return (

@@ -13,10 +13,15 @@ class ApiException extends Exception {
 }
 
 function send_json($status, array $body) {
+    $json = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($json === false) {
+        $status = 500;
+        $json = '{"message":"Server gagal menyusun balasan."}';
+    }
     http_response_code($status);
     header('Content-Type: application/json; charset=utf-8');
     header('Cache-Control: no-store');
-    echo json_encode($body, JSON_UNESCAPED_UNICODE);
+    echo $json;
     exit;
 }
 
@@ -57,23 +62,27 @@ function token_secret() {
     return 'seraye-dev-secret';
 }
 
-function sign_token() {
-    $payload = b64url_encode(json_encode([
-        'role' => 'admin',
+function sign_token($extra = []) {
+    if (!is_array($extra)) $extra = [];
+    $payload = b64url_encode(json_encode(array_merge(['role' => 'admin'], $extra, [
         'exp' => (int) round(microtime(true) * 1000) + 12 * 60 * 60 * 1000,
         'nonce' => bin2hex(random_bytes(8)),
-    ]));
+    ])));
     $signature = b64url_encode(hash_hmac('sha256', $payload, token_secret(), true));
     return $payload . '.' . $signature;
 }
 
-function token_is_valid($token) {
-    if (!$token || strpos($token, '.') === false) return false;
+function read_token() {
+    $header = authorization_header();
+    if (!preg_match('/^Bearer\s+(.+)$/i', $header, $match)) return null;
+    $token = $match[1];
+    if (!$token || strpos($token, '.') === false) return null;
     $parts = explode('.', $token, 2);
     $expected = b64url_encode(hash_hmac('sha256', $parts[0], token_secret(), true));
-    if (!hash_equals($expected, $parts[1])) return false;
+    if (!hash_equals($expected, $parts[1])) return null;
     $data = json_decode(b64url_decode($parts[0]), true);
-    return is_array($data) && (isset($data['role']) ? $data['role'] : '') === 'admin' && (isset($data['exp']) ? $data['exp'] : 0) > (microtime(true) * 1000);
+    if (!is_array($data) || empty($data['exp']) || $data['exp'] <= (microtime(true) * 1000)) return null;
+    return $data;
 }
 
 function authorization_header() {
@@ -83,9 +92,15 @@ function authorization_header() {
 }
 
 function is_admin() {
-    $header = authorization_header();
-    if (!preg_match('/^Bearer\s+(.+)$/i', $header, $match)) return false;
-    return token_is_valid($match[1]);
+    $data = read_token();
+    return is_array($data) && (isset($data['role']) ? $data['role'] : '') === 'admin';
+}
+
+function phone_key($value) {
+    $digits = preg_replace('/\D/', '', (string) $value);
+    if (strpos($digits, '62') === 0) return $digits;
+    if (strpos($digits, '0') === 0) return '62' . substr($digits, 1);
+    return $digits === '' ? '' : '62' . $digits;
 }
 
 function require_admin() {
@@ -254,6 +269,7 @@ function handle_admin_schedule() {
         'feedback' => $state['feedback'],
         'photographers' => $state['photographers'],
         'mocks' => $state['mocks'],
+        'accounts' => isset($state['accounts']) ? $state['accounts'] : [],
         'storage' => 'mysql',
         'persistent' => true,
     ]);
@@ -389,7 +405,8 @@ function handle_admin_photographers() {
         if (!preg_match('/^(08\d{8,12}|628\d{8,12})$/', preg_replace('/\D/', '', $phone))) {
             throw new ApiException('Nomor WhatsApp belum valid. Pakai format 08… atau 628… (10–15 digit).', 400);
         }
-        $next = with_lock(function (PDO $pdo, array $state) use ($body, $method, $phone) {
+        $savedId = '';
+        $next = with_lock(function (PDO $pdo, array $state) use ($body, $method, $phone, &$savedId) {
             $current = $state['photographers'];
             $requestedId = strtoupper(clean_text(isset($body['id']) ? $body['id'] : '', 8));
             if ($method === 'PUT') {
@@ -404,13 +421,17 @@ function handle_admin_photographers() {
                     'phone' => $phone,
                     'notes' => clean_text(isset($body['notes']) ? $body['notes'] : '', 240),
                 ];
+                $savedId = $requestedId;
             } else {
                 $id = $requestedId;
                 if ($id === '') {
                     $used = [];
                     foreach ($current as $item) $used[$item['id']] = true;
                     $id = 'A';
-                    while (isset($used[$id])) $id = chr(ord($id) + 1);
+                    while (isset($used[$id])) {
+                        $id = chr(ord($id) + 1);
+                        if ($id > 'Z') throw new ApiException('Slot ID fotografer A–Z sudah penuh.', 409);
+                    }
                 }
                 foreach ($current as $item) {
                     if ($item['id'] === $id) throw new ApiException('ID fotografer sudah dipakai.', 409);
@@ -421,13 +442,19 @@ function handle_admin_photographers() {
                     'phone' => $phone,
                     'notes' => clean_text(isset($body['notes']) ? $body['notes'] : '', 240),
                 ];
+                $savedId = $id;
             }
             $pdo->exec('DELETE FROM photographers');
             $insert = $pdo->prepare('INSERT INTO photographers (id, name, phone, notes, sort_order) VALUES (?, ?, ?, ?, ?)');
             foreach ($current as $index => $item) {
                 $insert->execute([$item['id'], $item['name'], $item['phone'], $item['notes'], $index]);
             }
+            $saved = null;
+            foreach ($current as $item) {
+                if ($item['id'] === $savedId) $saved = $item;
+            }
             return [
+                'photographer' => $saved,
                 'photographers' => $current,
                 'bookings' => $state['bookings'],
                 'blocks' => $state['blocks'],
@@ -578,6 +605,129 @@ function handle_feedback() {
     send_json(200, ['feedback' => $entry]);
 }
 
+function clean_account($item) {
+    $role = 'client';
+    if (isset($item['role']) && in_array($item['role'], ['client', 'photographer', 'admin'], true)) {
+        $role = $item['role'];
+    }
+    return [
+        'id' => clean_text(isset($item['id']) ? $item['id'] : '', 40),
+        'name' => clean_text(isset($item['name']) ? $item['name'] : '', 80),
+        'role' => $role,
+        'phone' => clean_text(isset($item['phone']) ? $item['phone'] : '', 20),
+        'password' => clean_text(isset($item['password']) ? $item['password'] : '', 80),
+        'lastLoginAt' => clean_text(isset($item['lastLoginAt']) ? $item['lastLoginAt'] : '', 40),
+        'online' => false,
+        'locked' => !empty($item['locked']),
+        'photographerId' => strtoupper(clean_text(isset($item['photographerId']) ? $item['photographerId'] : '', 8)),
+    ];
+}
+
+function handle_admin_accounts() {
+    require_admin();
+    $method = $_SERVER['REQUEST_METHOD'];
+    if ($method !== 'PUT' && $method !== 'POST') throw new ApiException('Metode tidak didukung.', 405);
+    $body = read_body();
+    if (!isset($body['accounts']) || !is_array($body['accounts'])) {
+        throw new ApiException('Daftar akun tidak valid.', 400);
+    }
+    $accounts = [];
+    foreach ($body['accounts'] as $item) {
+        if (!is_array($item)) continue;
+        $clean = clean_account($item);
+        if ($clean['id'] !== '' && $clean['name'] !== '' && $clean['phone'] !== '') $accounts[] = $clean;
+    }
+    $next = with_lock(function (PDO $pdo, array $state) use ($accounts) {
+        $pdo->exec('DELETE FROM accounts');
+        $insert = $pdo->prepare('INSERT INTO accounts (id, name, role, phone, password, last_login_at, locked, photographer_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+        foreach ($accounts as $item) {
+            $insert->execute([
+                $item['id'],
+                $item['name'],
+                $item['role'],
+                $item['phone'],
+                $item['password'],
+                $item['lastLoginAt'],
+                $item['locked'] ? 1 : 0,
+                $item['photographerId'],
+            ]);
+        }
+        return ['accounts' => $accounts];
+    });
+    send_json(200, $next);
+}
+
+function handle_staff_login() {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') throw new ApiException('Metode tidak didukung.', 405);
+    $body = read_body();
+    $phone = phone_key(isset($body['phone']) ? $body['phone'] : '');
+    $password = clean_text(isset($body['password']) ? $body['password'] : '', 80);
+    $state = read_state(db());
+    $account = null;
+    foreach ($state['accounts'] as $item) {
+        if (phone_key($item['phone']) === $phone) $account = $item;
+    }
+    if (!$account) throw new ApiException('Akun tidak ditemukan.', 404);
+    if ($account['password'] !== $password) throw new ApiException('Kata sandi tidak sesuai.', 401);
+    if ($account['role'] === 'admin') throw new ApiException('Akun pengelola masuk lewat halaman admin.', 403);
+    $now = iso_now();
+    $pdo = db();
+    $stmt = $pdo->prepare('UPDATE accounts SET last_login_at = ? WHERE id = ?');
+    $stmt->execute([$now, $account['id']]);
+    if ($account['role'] === 'photographer') {
+        send_json(200, [
+            'role' => 'photographer',
+            'name' => $account['name'],
+            'photographerId' => $account['photographerId'],
+            'token' => sign_token([
+                'role' => 'photographer',
+                'photographerId' => $account['photographerId'],
+                'accountId' => $account['id'],
+            ]),
+        ]);
+    }
+    send_json(200, ['role' => 'client', 'name' => $account['name']]);
+}
+
+function photographer_booking(array $booking) {
+    return [
+        'id' => $booking['id'],
+        'name' => $booking['name'],
+        'date' => $booking['date'],
+        'startTime' => $booking['startTime'],
+        'endTime' => $booking['endTime'],
+        'packageId' => $booking['packageId'],
+        'packageName' => $booking['packageName'],
+        'location' => $booking['location'],
+        'notes' => $booking['notes'],
+        'extraPhotos' => $booking['extraPhotos'],
+        'includeMua' => $booking['includeMua'],
+        'makeupDate' => $booking['makeupDate'],
+        'makeupTime' => $booking['makeupTime'],
+        'photographer' => $booking['photographer'],
+        'createdAt' => $booking['createdAt'],
+    ];
+}
+
+function handle_photographer_schedule() {
+    $token = read_token();
+    if (!is_array($token) || (isset($token['role']) ? $token['role'] : '') !== 'photographer') {
+        throw new ApiException('Sesi fotografer berakhir. Masuk lagi.', 401);
+    }
+    if ($_SERVER['REQUEST_METHOD'] !== 'GET') throw new ApiException('Metode tidak didukung.', 405);
+    $state = read_state(db());
+    $bookings = [];
+    foreach ($state['bookings'] as $booking) $bookings[] = photographer_booking($booking);
+    send_json(200, [
+        'photographerId' => isset($token['photographerId']) ? $token['photographerId'] : '',
+        'photographers' => $state['photographers'],
+        'bookings' => $bookings,
+        'blocks' => $state['blocks'],
+        'progress' => [],
+        'edits' => [],
+    ]);
+}
+
 function handle_request() {
     $routes = [
         '/api/auth' => 'handle_auth',
@@ -588,7 +738,10 @@ function handle_request() {
         '/api/admin/bookings' => 'handle_admin_bookings',
         '/api/admin/blocks' => 'handle_admin_blocks',
         '/api/admin/photographers' => 'handle_admin_photographers',
+        '/api/admin/accounts' => 'handle_admin_accounts',
         '/api/admin/mocks' => 'handle_admin_mocks',
+        '/api/staff/login' => 'handle_staff_login',
+        '/api/photographer/schedule' => 'handle_photographer_schedule',
     ];
     $path = request_path();
     if (!isset($routes[$path])) throw new ApiException('Tidak ditemukan.', 404);
