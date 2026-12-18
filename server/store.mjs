@@ -1,6 +1,7 @@
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { DEFAULT_PHOTOGRAPHERS, normalizePhotographers } from "../src/schedule.js";
+import { mergeSerayeDemoClientBooking } from "../src/demoClient.js";
 import { mergeSerayePhotographerAccount } from "./defaultPhotographer.mjs";
 
 const emptyState = () => ({
@@ -121,7 +122,8 @@ function canPersist() {
 
 export async function readState() {
   const state = await loadState();
-  const merged = mergeSerayePhotographerAccount(state);
+  let merged = mergeSerayePhotographerAccount(state);
+  merged = mergeSerayeDemoClientBooking(merged);
   if (merged === state) return state;
   if (canPersist()) await writeState(merged);
   return merged;

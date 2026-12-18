@@ -9,6 +9,7 @@ import {
   phoneKey,
   sameCode,
 } from "../src/booking.js";
+import { isSerayeDemoClientPhone } from "../src/demoClient.js";
 import { packages } from "../src/data.js";
 import {
   addMinutes,
@@ -814,18 +815,21 @@ async function handleClientLogin(req, res) {
   const phone = phoneKey(body.phone);
   const bookingId = cleanText(body.bookingId || body.code, 40).toUpperCase();
   const bucket = clientAttempts.get(phone) || { n: 0, until: 0 };
-  if (Date.now() < bucket.until) {
+  const demoLogin = isSerayeDemoClientPhone(phone);
+  if (!demoLogin && Date.now() < bucket.until) {
     return send(res, 429, { message: "Terlalu banyak percobaan. Coba lagi beberapa menit lagi." });
   }
   const state = await readState();
   const booking = findClientBooking(state.bookings, phone, bookingId);
   if (!booking) {
-    bucket.n += 1;
-    if (bucket.n >= 5) {
-      bucket.until = Date.now() + 10 * 60 * 1000;
-      bucket.n = 0;
+    if (!demoLogin) {
+      bucket.n += 1;
+      if (bucket.n >= 5) {
+        bucket.until = Date.now() + 10 * 60 * 1000;
+        bucket.n = 0;
+      }
+      clientAttempts.set(phone, bucket);
     }
-    clientAttempts.set(phone, bucket);
     return send(res, 401, { message: "Nomor WhatsApp atau ID Pemesanan tidak cocok." });
   }
   clientAttempts.delete(phone);

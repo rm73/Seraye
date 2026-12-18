@@ -9,6 +9,7 @@ import {
   phoneKey,
   sameCode,
 } from "./booking";
+import { mergeSerayeDemoClientBooking } from "./demoClient";
 import { packages } from "./data";
 import { packageEditedPhotos } from "./packageSpec";
 import { applyClientPicks } from "./orderFlow";
@@ -348,9 +349,10 @@ export function readState() {
 }
 
 function writeState(state) {
+  const withDemo = mergeSerayeDemoClientBooking(state);
   const next = normalizeState({
-    ...state,
-    photographers: withSerayePhotographer(state.photographers),
+    ...withDemo,
+    photographers: withSerayePhotographer(withDemo.photographers),
   });
   localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
   return next;
