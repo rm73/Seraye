@@ -1,4 +1,14 @@
-import { buildBookingId, buildMockId, clampBookingFee, isActiveWhatsApp, isGoogleMapsLink, makeAccessCode, sameCode } from "./booking";
+import {
+  buildBookingId,
+  buildMockId,
+  clampBookingFee,
+  formatWhatsapp,
+  isActiveWhatsApp,
+  isGoogleMapsLink,
+  makeAccessCode,
+  phoneKey,
+  sameCode,
+} from "./booking";
 import { packages } from "./data";
 import { packageEditedPhotos } from "./packageSpec";
 import { applyClientPicks } from "./orderFlow";
@@ -59,13 +69,6 @@ function findPackage(packageId) {
 function paymentStatusValue(value, fallback = "belum") {
   if (value === "pelunasan" || value === "dp" || value === "belum") return value;
   return fallback;
-}
-
-function phoneKey(value) {
-  const digits = String(value || "").replace(/\D/g, "");
-  if (digits.startsWith("62")) return digits;
-  if (digits.startsWith("0")) return `62${digits.slice(1)}`;
-  return digits;
 }
 
 function mockBooking({ name, whatsapp, date, startTime, packageId, location, notes, photographer, source, paymentStatus }) {
@@ -401,7 +404,7 @@ function buildRecord(input, existing) {
   const startTime = normalizeTime(input.startTime);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !startTime) throw new Error("Tanggal atau jam belum lengkap.");
   const name = cleanText(input.name, 80);
-  const whatsapp = cleanText(input.whatsapp, 20);
+  const whatsapp = formatWhatsapp(cleanText(input.whatsapp, 20));
   const location = cleanText(input.location, 160);
   if (location.length < 3) throw new Error("Lokasi titik temu wajib diisi.");
   if (name.length < 3) throw new Error("Nama lengkap minimal 3 karakter.");
@@ -459,11 +462,17 @@ function saveBooking(state, record) {
   return { ...state, bookings };
 }
 
-export function matchClientBooking(phone, bookingId) {
+export function matchClientBooking(phone, bookingIdOrCode) {
   const key = phoneKey(phone);
-  const id = String(bookingId || "").trim().toUpperCase();
-  if (!key || !id) return null;
-  return readState().bookings.find((booking) => phoneKey(booking.whatsapp) === key && booking.id.toUpperCase() === id) || null;
+  const code = String(bookingIdOrCode || "").trim().toUpperCase();
+  if (!key || !code) return null;
+  return (
+    readState().bookings.find((booking) => {
+      if (phoneKey(booking.whatsapp) !== key) return false;
+      if (booking.id.toUpperCase() === code) return true;
+      return sameCode(booking.accessCode, code);
+    }) || null
+  );
 }
 
 export function listClientBookings(phone) {
@@ -859,7 +868,7 @@ export function deleteAdminPhotographer(id) {
 
 function buildMock(input, existing) {
   const name = cleanText(input.name, 80);
-  const whatsapp = cleanText(input.whatsapp, 20);
+  const whatsapp = formatWhatsapp(cleanText(input.whatsapp, 20));
   if (name.length < 3) throw new Error("Nama lengkap minimal 3 karakter.");
   if (!isActiveWhatsApp(whatsapp)) {
     throw new Error("Nomor WhatsApp belum valid. Pakai format 08… atau 628… (10–15 digit).");

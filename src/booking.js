@@ -117,6 +117,24 @@ export function buildWhatsAppUrl(message, phone = SERAYE_WHATSAPP) {
   return `https://wa.me/${digits}?text=${text}`;
 }
 
+export function phoneKey(value) {
+  const digits = String(value || "").replace(/\D/g, "");
+  if (digits.startsWith("62")) return digits;
+  if (digits.startsWith("0")) return `62${digits.slice(1)}`;
+  return digits ? `62${digits}` : "";
+}
+
+export function formatWhatsapp(value) {
+  const digits = phoneKey(value);
+  return digits.startsWith("62") ? `0${digits.slice(2)}` : "";
+}
+
+export function isClientLoginCode(value) {
+  const code = normalizeBookingId(value);
+  if (isBookingId(code)) return true;
+  return /^[A-Z2-9]{6,10}$/.test(code);
+}
+
 export function isActiveWhatsApp(value) {
   const digits = value.replace(/\D/g, "");
   return /^(08\d{8,12}|628\d{8,12})$/.test(digits);

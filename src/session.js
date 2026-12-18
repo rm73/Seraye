@@ -1,15 +1,11 @@
+import { formatWhatsapp, phoneKey } from "./booking";
+
 const KEY = "seraye-client";
 
-export function phoneDigits(value) {
-  const digits = String(value || "").replace(/\D/g, "");
-  if (digits.startsWith("62")) return digits;
-  if (digits.startsWith("0")) return `62${digits.slice(1)}`;
-  return digits ? `62${digits}` : "";
-}
+export const phoneDigits = phoneKey;
 
 export function formatPhone(value) {
-  const digits = phoneDigits(value);
-  return digits.startsWith("62") ? `0${digits.slice(2)}` : "";
+  return formatWhatsapp(value);
 }
 
 export function isPhone(value) {

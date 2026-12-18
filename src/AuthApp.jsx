@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { loginClient, loginStaff, setPhotoToken } from "./api";
 import { findAccount } from "./admin/store";
-import { isBookingId } from "./booking";
+import { isClientLoginCode } from "./booking";
 import { displayName, formatPhone, isPhone, writeSession } from "./session";
 
 // Halaman akun klien. Backend akun belum ada.
@@ -107,7 +107,7 @@ export function LoginApp() {
   const [busy, setBusy] = useState(false);
 
   const phoneOk = isPhone(phone);
-  const bookingIdOk = isBookingId(bookingId);
+  const bookingIdOk = isClientLoginCode(bookingId);
   const photographerLogin = password.length > 0;
   const passwordOk = password.length >= 8;
 
@@ -209,7 +209,9 @@ export function LoginApp() {
               spellCheck={false}
             />
           </div>
-          {attempted && !photographerLogin && !bookingIdOk ? <p className="auth-error">Masukkan ID Pemesanan yang valid.</p> : null}
+          {attempted && !photographerLogin && !bookingIdOk ? (
+            <p className="auth-error">Masukkan ID Pemesanan (dari invoice) atau kode akses galeri yang valid.</p>
+          ) : null}
         </div>
         <PasswordField
           id="auth-password"

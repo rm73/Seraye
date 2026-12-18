@@ -1,6 +1,7 @@
 import { readProgress, setStage } from "./admin/store";
+import { normalizeBookingId } from "./booking";
 import { matchClientBooking } from "./localSchedule";
-import { readSession } from "./session";
+import { phoneDigits, readSession } from "./session";
 import { publishedFeedback, readFeedback, saveFeedback, setFeatured, withFeatured } from "./feedback";
 import * as localSchedule from "./localSchedule";
 
@@ -173,17 +174,39 @@ export function loginStaff(body) {
   return request("/api/staff/login", { method: "POST", body });
 }
 
+function clientLoginError() {
+  const error = new Error("Nomor WhatsApp atau ID Pemesanan tidak cocok.");
+  error.status = 401;
+  return error;
+}
+
+function localClientLogin(phone, bookingIdOrCode) {
+  const booking = matchClientBooking(phone, bookingIdOrCode);
+  if (!booking) return null;
+  return { name: booking.name, bookingId: booking.id, local: true };
+}
+
 export async function loginClient({ phone, bookingId }) {
+  const body = { phone: phoneDigits(phone), bookingId: normalizeBookingId(bookingId) };
   if (await usesLocalStore()) {
-    const booking = matchClientBooking(phone, bookingId);
-    if (!booking) {
-      const error = new Error("Nomor WhatsApp atau ID Pemesanan tidak cocok.");
-      error.status = 401;
-      throw error;
+    const local = localClientLogin(body.phone, body.bookingId);
+    if (local) return local;
+    try {
+      return await request("/api/client/login", { method: "POST", body });
+    } catch (error) {
+      throw error.status === 401 ? clientLoginError() : error;
     }
-    return { name: booking.name, bookingId: booking.id, local: true };
   }
-  return request("/api/client/login", { method: "POST", body: { phone, bookingId } });
+  try {
+    return await request("/api/client/login", { method: "POST", body });
+  } catch (error) {
+    if (error.status === 401) {
+      const local = localClientLogin(body.phone, body.bookingId);
+      if (local) return local;
+      throw clientLoginError();
+    }
+    throw error;
+  }
 }
 
 export async function submitClientDp(session, body) {

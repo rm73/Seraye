@@ -1,5 +1,14 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { buildMockId, clampBookingFee, isActiveWhatsApp, isGoogleMapsLink, makeAccessCode, sameCode } from "../src/booking.js";
+import {
+  buildMockId,
+  clampBookingFee,
+  formatWhatsapp,
+  isActiveWhatsApp,
+  isGoogleMapsLink,
+  makeAccessCode,
+  phoneKey,
+  sameCode,
+} from "../src/booking.js";
 import { packages } from "../src/data.js";
 import {
   addMinutes,
@@ -178,20 +187,27 @@ function isAdmin(req) {
   return readToken(req)?.role === "admin";
 }
 
-function phoneKey(value) {
-  const digits = String(value || "").replace(/\D/g, "");
-  if (digits.startsWith("62")) return digits;
-  if (digits.startsWith("0")) return `62${digits.slice(1)}`;
-  return digits ? `62${digits}` : "";
-}
-
 function cleanText(value, max) {
   return String(value || "").trim().slice(0, max);
 }
 
 function makeBookingId(date, startTime, code) {
   const [year, month, day] = date.split("-");
-  return `${day}${month}${year}${startTime.replace(":", "")}${code}`;
+  const start = normalizeTime(startTime).slice(0, 5).replace(":", "");
+  return `${day}${month}${year}${start}${code}`;
+}
+
+function findClientBooking(bookings, phone, bookingIdOrCode) {
+  const key = phoneKey(phone);
+  const code = cleanText(bookingIdOrCode, 40).toUpperCase();
+  if (!key || !code) return null;
+  return (
+    (bookings || []).find((item) => {
+      if (phoneKey(item.whatsapp) !== key) return false;
+      if (String(item.id).toUpperCase() === code) return true;
+      return sameCode(item.accessCode, code);
+    }) || null
+  );
 }
 
 function findPackage(packageId) {
@@ -229,7 +245,7 @@ function buildRecord(input, existing) {
     throw Object.assign(new Error("Tanggal atau jam belum lengkap."), { status: 400 });
   }
   const name = cleanText(input.name, 80);
-  const whatsapp = cleanText(input.whatsapp, 20);
+  const whatsapp = formatWhatsapp(cleanText(input.whatsapp, 20));
   const location = cleanText(input.location, 160);
   if (location.length < 3) {
     throw Object.assign(new Error("Lokasi titik temu wajib diisi."), { status: 400 });
@@ -320,7 +336,7 @@ function assignPhotographer(state, record, requested, auto) {
 
 function buildMock(input, existing) {
   const name = cleanText(input.name, 80);
-  const whatsapp = cleanText(input.whatsapp, 20);
+  const whatsapp = formatWhatsapp(cleanText(input.whatsapp, 20));
   if (name.length < 3) {
     throw Object.assign(new Error("Nama lengkap minimal 3 karakter."), { status: 400 });
   }
@@ -802,7 +818,7 @@ async function handleClientLogin(req, res) {
     return send(res, 429, { message: "Terlalu banyak percobaan. Coba lagi beberapa menit lagi." });
   }
   const state = await readState();
-  const booking = (state.bookings || []).find((item) => phoneKey(item.whatsapp) === phone && item.id.toUpperCase() === bookingId);
+  const booking = findClientBooking(state.bookings, phone, bookingId);
   if (!booking) {
     bucket.n += 1;
     if (bucket.n >= 5) {
