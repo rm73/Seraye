@@ -175,8 +175,27 @@ export async function loginClient({ phone, code }) {
 }
 
 export async function submitClientDp(session, body) {
-  if (await usesLocalStore()) return localSchedule.recordClientDp(session.identity, session.gate, body);
-  return request("/api/client/dp", { method: "POST", body, auth: true, token: session.clientToken });
+  const saveLocal = () => {
+    if (!session?.identity || !session?.gate) {
+      throw new Error("Sesi klien berakhir. Masuk lagi.");
+    }
+    return localSchedule.recordClientDp(session.identity, session.gate, body);
+  };
+  if (await usesLocalStore()) return saveLocal();
+  try {
+    return await request("/api/client/dp", {
+      method: "POST",
+      body,
+      auth: true,
+      token: session.clientToken,
+    });
+  } catch (error) {
+    if (storageMissing(error) || /tidak ditemukan/i.test(error?.message || "")) {
+      localMode = true;
+      return saveLocal();
+    }
+    throw error;
+  }
 }
 
 export async function loadMyBooking(session) {
