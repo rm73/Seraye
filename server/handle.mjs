@@ -124,7 +124,7 @@ function readBody(req) {
     let size = 0;
     req.on("data", (chunk) => {
       size += chunk.length;
-      if (size > 6_000_000) {
+      if (size > 100_000) {
         reject(Object.assign(new Error("Data terlalu besar."), { status: 413 }));
         req.destroy();
         return;

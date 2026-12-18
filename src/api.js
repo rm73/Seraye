@@ -183,20 +183,7 @@ export async function loginClient({ phone, bookingId }) {
     }
     return { name: booking.name, bookingId: booking.id, local: true };
   }
-  try {
-    return await request("/api/client/login", { method: "POST", body: { phone, bookingId } });
-  } catch (error) {
-    if (storageMissing(error) || /tidak ditemukan/i.test(error?.message || "")) {
-      const booking = matchClientBooking(phone, bookingId);
-      if (!booking) {
-        const miss = new Error("Nomor WhatsApp atau ID Pemesanan tidak cocok.");
-        miss.status = 401;
-        throw miss;
-      }
-      return { name: booking.name, bookingId: booking.id, local: true };
-    }
-    throw error;
-  }
+  return request("/api/client/login", { method: "POST", body: { phone, bookingId } });
 }
 
 export async function submitClientDp(session, body) {
@@ -210,15 +197,7 @@ export async function submitClientDp(session, body) {
   if (await usesLocalStore()) {
     return localSchedule.submitLocalDp(session.identity, payload);
   }
-  try {
-    return await request("/api/client/dp", { method: "POST", body: payload, auth: true, token: session.clientToken });
-  } catch (error) {
-    if (storageMissing(error) || /tidak ditemukan/i.test(error?.message || "")) {
-      localMode = true;
-      return localSchedule.submitLocalDp(session.identity, payload);
-    }
-    throw error;
-  }
+  return request("/api/client/dp", { method: "POST", body: payload, auth: true, token: session.clientToken });
 }
 
 export async function submitClientSettlement(session, body) {

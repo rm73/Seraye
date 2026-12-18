@@ -2,7 +2,6 @@
 
 require_once __DIR__ . '/schedule.php';
 require_once __DIR__ . '/db.php';
-require_once __DIR__ . '/payments.php';
 
 class ApiException extends Exception {
     public $status;
@@ -35,7 +34,7 @@ function request_path() {
 function read_body() {
     $raw = file_get_contents('php://input');
     if ($raw === false) $raw = '';
-    if (strlen($raw) > 6000000) throw new ApiException('Data terlalu besar.', 413);
+    if (strlen($raw) > 100000) throw new ApiException('Data terlalu besar.', 413);
     if ($raw === '') return [];
     $decoded = json_decode($raw, true);
     if (!is_array($decoded)) throw new ApiException('Format data tidak dikenali.', 400);
@@ -165,10 +164,9 @@ function build_record(array $input, $existing) {
         })(),
         'totalPrice' => (int) (isset($input['totalPrice']) ? $input['totalPrice'] : 0) ?: $selected['price'],
         'bookingFee' => (int) (isset($input['bookingFee']) ? $input['bookingFee'] : 0) ?: 100000,
-        'paymentStatus' => payment_status_value(
-            isset($input['paymentStatus']) ? $input['paymentStatus'] : '',
-            $existing && isset($existing['paymentStatus']) ? $existing['paymentStatus'] : 'belum'
-        ),
+        'paymentStatus' => (isset($input['paymentStatus']) && $input['paymentStatus'] === 'pelunasan')
+            ? 'pelunasan'
+            : ($existing && isset($existing['paymentStatus']) ? $existing['paymentStatus'] : 'dp'),
         'photographer' => $existing ? $existing['photographer'] : '',
         'sortOrder' => is_numeric(isset($input['sortOrder']) ? $input['sortOrder'] : null)
             ? (int) $input['sortOrder']
@@ -265,7 +263,6 @@ function handle_admin_schedule() {
     require_admin();
     if ($_SERVER['REQUEST_METHOD'] !== 'GET') throw new ApiException('Metode tidak didukung.', 405);
     $state = read_state(db());
-    $pdo = db();
     send_json(200, [
         'bookings' => $state['bookings'],
         'blocks' => $state['blocks'],
@@ -273,125 +270,9 @@ function handle_admin_schedule() {
         'photographers' => $state['photographers'],
         'mocks' => $state['mocks'],
         'accounts' => isset($state['accounts']) ? $state['accounts'] : [],
-        'paymentLedger' => payment_ledger_map($pdo),
-        'adminInbox' => read_kv($pdo, 'admin_inbox', []),
         'storage' => 'mysql',
         'persistent' => true,
     ]);
-}
-
-function handle_client_login() {
-    if ($_SERVER['REQUEST_METHOD'] !== 'POST') throw new ApiException('Metode tidak didukung.', 405);
-    $body = read_body();
-    $phone = phone_key(isset($body['phone']) ? $body['phone'] : '');
-    $bookingId = strtoupper(clean_text(isset($body['bookingId']) ? $body['bookingId'] : (isset($body['code']) ? $body['code'] : ''), 40));
-    if ($phone === '' || $bookingId === '') {
-        throw new ApiException('Nomor WhatsApp atau ID Pemesanan tidak cocok.', 401);
-    }
-    $state = read_state(db());
-    $booking = null;
-    foreach ($state['bookings'] as $item) {
-        if (phone_key($item['whatsapp']) === $phone && strtoupper($item['id']) === $bookingId) {
-            $booking = $item;
-            break;
-        }
-    }
-    if (!$booking) throw new ApiException('Nomor WhatsApp atau ID Pemesanan tidak cocok.', 401);
-    send_json(200, [
-        'name' => $booking['name'],
-        'bookingId' => $booking['id'],
-        'token' => sign_token(['role' => 'client', 'bookingId' => $booking['id'], 'phone' => $phone]),
-    ]);
-}
-
-function require_client_token() {
-    $token = read_token();
-    if (!is_array($token) || (isset($token['role']) ? $token['role'] : '') !== 'client' || empty($token['phone'])) {
-        throw new ApiException('Sesi klien berakhir. Masuk lagi.', 401);
-    }
-    return $token;
-}
-
-function handle_client_dp() {
-    if ($_SERVER['REQUEST_METHOD'] !== 'POST') throw new ApiException('Metode tidak didukung.', 405);
-    $token = require_client_token();
-    $body = read_body();
-    $bookingId = clean_text(isset($body['bookingId']) ? $body['bookingId'] : $token['bookingId'], 40);
-    $saved = with_lock(function (PDO $pdo, array $state) use ($token, $body, $bookingId) {
-        $booking = null;
-        foreach ($state['bookings'] as $item) {
-            if ($item['id'] === $bookingId && phone_key($item['whatsapp']) === phone_key($token['phone'])) {
-                $booking = $item;
-                break;
-            }
-        }
-        if (!$booking) throw new ApiException('Booking tidak ditemukan.', 404);
-        submit_dp($pdo, $state, $booking, $body);
-        $updated = find_by_id($state['bookings'], $bookingId);
-        return client_payment_payload($pdo, $updated);
-    });
-    send_json(200, array_merge($saved, ['stage' => 1]));
-}
-
-function handle_admin_payment_review() {
-    require_admin();
-    if ($_SERVER['REQUEST_METHOD'] !== 'POST') throw new ApiException('Metode tidak didukung.', 405);
-    $body = read_body();
-    $bookingId = clean_text(isset($body['bookingId']) ? $body['bookingId'] : '', 40);
-    $submissionId = clean_text(isset($body['submissionId']) ? $body['submissionId'] : '', 40);
-    $action = clean_text(isset($body['action']) ? $body['action'] : '', 20);
-    $reason = clean_text(isset($body['reason']) ? $body['reason'] : '', 400);
-    with_lock(function (PDO $pdo, array $state) use ($bookingId, $submissionId, $action, $reason) {
-        review_payment_submission($pdo, $state, $bookingId, $submissionId, $action, $reason, 'admin');
-        return null;
-    });
-    $pdo = db();
-    $state = read_state($pdo);
-    send_json(200, [
-        'paymentLedger' => payment_ledger_map($pdo),
-        'booking' => find_by_id($state['bookings'], $bookingId),
-    ]);
-}
-
-function handle_payment_proof() {
-    if ($_SERVER['REQUEST_METHOD'] !== 'GET') throw new ApiException('Metode tidak didukung.', 405);
-    $token = read_token();
-    if (!is_array($token)) throw new ApiException('Sesi berakhir. Masuk lagi.', 401);
-    $uri = parse_url(isset($_SERVER['REQUEST_URI']) ? $_SERVER['REQUEST_URI'] : '/', PHP_URL_QUERY);
-    parse_str((string) $uri, $query);
-    $bookingId = clean_text(isset($query['bookingId']) ? $query['bookingId'] : '', 40);
-    $submissionId = clean_text(isset($query['submissionId']) ? $query['submissionId'] : '', 40);
-    $pdo = db();
-    $state = read_state($pdo);
-    $ledger = ledger_for(payment_ledger_map($pdo), $bookingId);
-    $submission = null;
-    foreach ($ledger['submissions'] as $item) {
-        if ($item['id'] === $submissionId) {
-            $submission = $item;
-            break;
-        }
-    }
-    if (!$submission) throw new ApiException('Bukti tidak ditemukan.', 404);
-    $role = isset($token['role']) ? $token['role'] : '';
-    if ($role === 'client') {
-        $booking = find_by_id($state['bookings'], $bookingId);
-        if (!$booking || phone_key($booking['whatsapp']) !== phone_key($token['phone'])) {
-            throw new ApiException('Akses ditolak.', 403);
-        }
-    } elseif ($role !== 'admin') {
-        throw new ApiException('Akses ditolak.', 403);
-    }
-    $binary = '';
-    if (!empty($submission['proofData']) && preg_match('/^data:[^;]+;base64,(.+)$/i', $submission['proofData'], $match)) {
-        $binary = base64_decode($match[1], true);
-    }
-    if ($binary === false || $binary === '') throw new ApiException('File bukti tidak ditemukan di server.', 404);
-    http_response_code(200);
-    header('Content-Type: ' . ($submission['mime'] ?: 'application/octet-stream'));
-    header('Content-Disposition: attachment; filename="' . ($submission['fileName'] ?: 'bukti') . '"');
-    header('Cache-Control: private, no-store');
-    echo $binary;
-    exit;
 }
 
 function handle_admin_bookings() {
@@ -852,10 +733,6 @@ function handle_request() {
         '/api/auth' => 'handle_auth',
         '/api/availability' => 'handle_availability',
         '/api/bookings' => 'handle_client_booking',
-        '/api/client/login' => 'handle_client_login',
-        '/api/client/dp' => 'handle_client_dp',
-        '/api/admin/payment-review' => 'handle_admin_payment_review',
-        '/api/payment-proof' => 'handle_payment_proof',
         '/api/feedback' => 'handle_feedback',
         '/api/admin/schedule' => 'handle_admin_schedule',
         '/api/admin/bookings' => 'handle_admin_bookings',

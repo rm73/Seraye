@@ -121,14 +121,7 @@ function ensure_schema(PDO $pdo) {
           KEY idx_accounts_phone (phone)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
     );
-    add_column_if_missing($pdo, 'bookings', 'payment_status', "VARCHAR(20) NOT NULL DEFAULT 'belum'");
-    $pdo->exec(
-        'CREATE TABLE IF NOT EXISTS kv_store (
-          k VARCHAR(64) NOT NULL,
-          v MEDIUMTEXT NOT NULL,
-          PRIMARY KEY (k)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
-    );
+    add_column_if_missing($pdo, 'bookings', 'payment_status', "VARCHAR(20) NOT NULL DEFAULT 'dp'");
     add_column_if_missing($pdo, 'bookings', 'sort_order', 'BIGINT NOT NULL DEFAULT 0');
     add_column_if_missing($pdo, 'mocks', 'session_date', "CHAR(10) NOT NULL DEFAULT ''");
     add_column_if_missing($pdo, 'mocks', 'start_time', "VARCHAR(5) NOT NULL DEFAULT ''");
@@ -168,10 +161,7 @@ function booking_from_row(array $row) {
         'muaMap' => $row['mua_map'],
         'totalPrice' => (int) $row['total_price'],
         'bookingFee' => (int) $row['booking_fee'],
-        'paymentStatus' => (function ($raw) {
-            $v = isset($raw) ? $raw : 'belum';
-            return in_array($v, ['pelunasan', 'dp', 'belum'], true) ? $v : 'belum';
-        })($row['payment_status'] ?? 'belum'),
+        'paymentStatus' => (isset($row['payment_status']) && $row['payment_status'] === 'pelunasan') ? 'pelunasan' : 'dp',
         'photographer' => $row['photographer'],
         'sortOrder' => isset($row['sort_order']) ? (int) $row['sort_order'] : 0,
         'source' => $row['source'],
@@ -385,9 +375,7 @@ function write_booking(PDO $pdo, array $record) {
         $record['photographer'],
         $record['source'],
         $record['createdAt'],
-        (function ($status) {
-            return in_array($status, ['pelunasan', 'dp', 'belum'], true) ? $status : 'belum';
-        })(isset($record['paymentStatus']) ? $record['paymentStatus'] : 'belum'),
+        isset($record['paymentStatus']) && $record['paymentStatus'] === 'pelunasan' ? 'pelunasan' : 'dp',
         isset($record['sortOrder']) ? (int) $record['sortOrder'] : 0,
         $record['id'],
     ];
@@ -417,23 +405,6 @@ function write_booking(PDO $pdo, array $record) {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
     );
     $stmt->execute($params);
-}
-
-function read_kv(PDO $pdo, $key, $default = null) {
-    $stmt = $pdo->prepare('SELECT v FROM kv_store WHERE k = ?');
-    $stmt->execute([(string) $key]);
-    $row = $stmt->fetch();
-    if (!$row) return $default;
-    $decoded = json_decode($row['v'], true);
-    if (!is_array($decoded) && $decoded !== null && !is_numeric($decoded)) return $default;
-    return $decoded;
-}
-
-function write_kv(PDO $pdo, $key, $value) {
-    $json = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
-    if ($json === false) throw new ApiException('Gagal menyimpan data pembayaran.', 500);
-    $stmt = $pdo->prepare('INSERT INTO kv_store (k, v) VALUES (?, ?) ON DUPLICATE KEY UPDATE v = VALUES(v)');
-    $stmt->execute([(string) $key, $json]);
 }
 
 function with_lock(callable $action) {
